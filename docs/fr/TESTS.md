@@ -2,13 +2,13 @@
 
 *[English version](../TESTING.md)*
 
-État au 22 novembre 2026, version 0.4.0. Tout ce qui suit a été fait sur l'**émulateur Android 16
+État au 25 décembre 2026, version 0.5.0. Tout ce qui suit a été fait sur l'**émulateur Android 16
 (API 36)**, avec la version debug ; ce qui a aussi été vu en version release le précise. Les serveurs de test
 étaient Samba et rclone (WebDAV) dans WSL.
 
 ## Vérifié automatiquement
 
-`./gradlew testDebugUnitTest` : 103 tests unitaires, dont 10 ne tournent que sur demande (6 contre
+`./gradlew testDebugUnitTest` : 154 tests unitaires, dont 11 ne tournent que sur demande (7 contre
 les services Internet, 4 contre un serveur SMB). Tous passent.
 
 - Échange de playlists avec le PC (JSON et M3U8, dans les deux sens, correspondance des chemins).
@@ -22,7 +22,27 @@ les services Internet, 4 contre un serveur SMB). Tous passent.
 - SMB contre un vrai serveur : liste des partages sans les partages cachés, mauvais mot de passe,
   lecture après 40 s de silence, connexion coupée par le serveur.
 
+`./gradlew connectedDebugAndroidTest`, avec un émulateur ou un téléphone branché : 6 tests de ce que les
+analyses et les playlists écrivent dans une vraie base (`ScanDbTest`). Elle est en mémoire : ils ne touchent
+pas aux données de l'application installée, mais Gradle désinstalle la version debug à la fin.
+
 ## Vérifié à la main sur l'émulateur
+
+**Version 0.5.0** (25 décembre ; version debug, en français)
+- YouTube Music : morceaux ouverts depuis des liens partagés ; sauts au-delà de la première minute, là où
+  certains morceaux s'arrêtaient en 0.4.2 ; une vidéo qui n'existe pas est annoncée. Tests en ligne :
+  adresses refusées remplacées, seconde minute lisible, sept vidéos supprimées ou privées reconnues.
+- Demandes vocales envoyées par une commande (pas l'Assistant lui-même) : un album et un morceau de la
+  bibliothèque, et un nom introuvable, qui ouvre la recherche YouTube Music.
+- Dossiers et fichiers WebDAV nommés avec `&`, `#`, `%`, `+` et des accents : analysés avec tags et
+  pochettes, et lus (FLAC, MP3).
+- SMB contre un vrai Samba 4.25 (port 1445) : les quatre tests à la demande, puis, en version release et en
+  anglais, un partage ajouté en collant son adresse, testé, analysé et lu.
+- Version release installée par-dessus la 0.4.2 (bibliothèque, playlists et historique gardés) : YouTube Music avec
+  sauts, deux bandes de l'égaliseur réglées l'une après l'autre, demandes vocales, bibliothèque, paramètres dans les deux langues.
+- Le Wi-Fi de l'émulateur est tombé et revenu pendant cette analyse : un morceau restait sans ses tags. Corrigé, avec un test.
+- Tests unitaires (`Fixes050Test`), un par défaut trouvé à la relecture.
+- Non refait pour cette version : Android Auto, lecture longue.
 
 **Téléphone et réseau**
 - Analyse de la musique du téléphone (tags, pochettes intégrées ; FLAC, MP3, M4A).

@@ -9,6 +9,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import app.chudmusic.data.NetKind
@@ -20,6 +21,9 @@ import app.chudmusic.net.WebDavFs
 import app.chudmusic.youtube.YouTubeStreams
 import java.io.FileNotFoundException
 import java.io.IOException
+
+/** One visitor in three is refused: the odds of meeting six in a row are one in seven hundred. */
+private const val YOUTUBE_TRIES = 6
 
 /**
  * Picks how to read a track from its URI:
@@ -50,15 +54,7 @@ class ChudDataSource(
     override fun open(dataSpec: DataSpec): Long {
         val uri = dataSpec.uri
         val (source, spec) = when (uri.scheme) {
-            "chud-yt" -> {
-                val id = uri.authority ?: throw IOException("bad YouTube uri")
-                val s = try {
-                    YouTubeStreams.resolve(id, preferOpus())
-                } catch (e: Exception) {
-                    throw DataSourceException(e, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
-                }
-                http(ua = Http.BROWSER_UA) to dataSpec.withUri(Uri.parse(s.url))
-            }
+            "chud-yt" -> return openYouTube(uri.authority ?: throw IOException("bad YouTube uri"), dataSpec)
             "chud-net" -> {
                 val (id, path) = NetworkSources.parse(uri) ?: throw IOException("bad network uri")
                 val (entity, fs) = try {
@@ -75,9 +71,36 @@ class ChudDataSource(
             }
             else -> DefaultDataSource.Factory(context, androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(Http.client).setUserAgent(Http.APP_UA)).createDataSource() to dataSpec
         }
+        return open(source, spec)
+    }
+
+    private fun open(source: DataSource, spec: DataSpec): Long {
         listeners.forEach { source.addTransferListener(it) }
         current = source
         return source.open(spec)
+    }
+
+    /** An address YouTube refuses at once is replaced here: the listener only waits a little longer. */
+    private fun openYouTube(id: String, dataSpec: DataSpec): Long {
+        // A song asked for without a range comes at the speed it is played, the network busy all along,
+        // and an address good for the first minute only is not refused: the song stops there.
+        val spec = if (dataSpec.position != 0L || dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec
+        else dataSpec.withAdditionalHeaders(mapOf("Range" to "bytes=0-"))
+        var left = YOUTUBE_TRIES
+        while (true) {
+            val s = try {
+                YouTubeStreams.resolve(id, preferOpus())
+            } catch (e: Exception) {
+                throw DataSourceException(e, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+            }
+            try {
+                return open(http(ua = YouTubeStreams.userAgent), spec.withUri(Uri.parse(s.url)))
+            } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                if (e.responseCode != 403 || --left == 0) throw e
+                close()
+                YouTubeStreams.refused(id)
+            }
+        }
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int = current!!.read(buffer, offset, length)

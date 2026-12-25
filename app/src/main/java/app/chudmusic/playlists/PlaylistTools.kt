@@ -24,7 +24,9 @@ object PlaylistTools {
      * disc and track number, so an album stays in its order.
      */
     fun sorted(entries: List<Playlists.Entry>, key: SortKey): List<Playlists.Entry> {
-        fun s(v: String?) = fold(v ?: "￿")
+        // Folded once each: a sort compares the same names again and again.
+        val folded = HashMap<String?, String>()
+        fun s(v: String?) = folded.getOrPut(v) { fold(v ?: "\uFFFF") }
         val c: Comparator<Playlists.Entry> = when (key) {
             SortKey.TITLE -> compareBy { s(it.track.title) }
             SortKey.ARTIST -> compareBy<Playlists.Entry> { s(it.track.artist ?: it.track.albumArtist) }.thenBy { s(it.track.album) }.thenBy { it.track.discNo ?: 1 }.thenBy { it.track.trackNo ?: Int.MAX_VALUE }
@@ -48,7 +50,7 @@ object PlaylistTools {
 
     /** Same song: same track, or same title and main artist with durations within 5 s when both are known. */
     private fun songKey(t: Track): String =
-        InnerTube.norm(t.title) + "\u0000" + InnerTube.norm(Library.mainArtist(t.artist ?: t.albumArtist)?.replace(Regex("""\s-\s*topic$|vevo$""", RegexOption.IGNORE_CASE), "") ?: "")
+        InnerTube.norm(t.title) + "\u0000" + InnerTube.norm(Library.mainArtist(t.artist ?: t.albumArtist)?.let(InnerTube::withoutChannel) ?: "")
 
     /**
      * The entries to remove so each song stays once: in each group of copies, the best one

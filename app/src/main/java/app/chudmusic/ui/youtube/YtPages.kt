@@ -20,12 +20,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.chudmusic.R
 import app.chudmusic.ui.LocalUi
 import app.chudmusic.ui.Routes
@@ -49,11 +49,11 @@ import app.chudmusic.youtube.YtMix
 fun YtAlbumScreen(id: String) {
     val ui = LocalUi.current
     val loader = rememberLoader("yt-album:$id") { ui.g.youtube.album(id) }
-    val current by ui.g.player.state.collectAsState()
+    val current by ui.g.player.state.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize()) {
         when (val s = loader.state) {
             Load.Loading -> { BackBar("", ui::back); Loading() }
-            is Load.Err -> { BackBar("", ui::back); ErrorBox(stringResource(R.string.yt_error, s.message), loader::reload) }
+            is Load.Err -> { BackBar("", ui::back); ErrorBox(ytError(s.message), loader::reload) }
             is Load.Ok -> {
                 val a = s.value
                 BackBar(a.title, ui::back)
@@ -81,12 +81,12 @@ fun YtArtistScreen(id: String) {
     val ui = LocalUi.current
     val c = Chud.colors
     val loader = rememberLoader("yt-artist:$id") { ui.g.youtube.artist(id) }
-    val current by ui.g.player.state.collectAsState()
-    val hidden by ui.g.hiddenArtists.collectAsState()
+    val current by ui.g.player.state.collectAsStateWithLifecycle()
+    val hidden by ui.g.hiddenArtists.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize()) {
         when (val s = loader.state) {
             Load.Loading -> { BackBar("", ui::back); Loading() }
-            is Load.Err -> { BackBar("", ui::back); ErrorBox(stringResource(R.string.yt_error, s.message), loader::reload) }
+            is Load.Err -> { BackBar("", ui::back); ErrorBox(ytError(s.message), loader::reload) }
             is Load.Ok -> {
                 val a = remember(s.value, hidden) { hidden.keep(s.value) }
                 val isHidden = hidden.hides(a.id, a.name)
@@ -144,20 +144,20 @@ fun YtArtistScreen(id: String) {
 fun MixScreen(r: Routes.Mix) {
     val ui = LocalUi.current
     val c = Chud.colors
-    val current by ui.g.player.state.collectAsState()
+    val current by ui.g.player.state.collectAsStateWithLifecycle()
+    val noMatch = stringResource(R.string.mix_no_match, r.title)
     val loader = rememberLoader("mix:${r.videoId}:${r.title}:${r.artist}") {
-        val vid = r.videoId ?: ui.g.youtube.match(r.title, r.artist, r.durationMs)?.videoId
-            ?: throw YouTubeException(ui.str(R.string.mix_no_match, r.title))
+        val vid = r.videoId ?: ui.g.youtube.match(r.title, r.artist, r.durationMs)?.videoId ?: throw YouTubeException(noMatch)
         ui.g.youtube.mix(vid)
     }
-    val hidden by ui.g.hiddenArtists.collectAsState()
+    val hidden by ui.g.hiddenArtists.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize()) {
         BackBar(stringResource(R.string.mix_title), ui::back, actions = {
             IconButton(onClick = loader::reload) { Icon(Icons.Rounded.Refresh, stringResource(R.string.mix_new), tint = c.text1) }
         })
         when (val s = loader.state) {
             Load.Loading -> Loading()
-            is Load.Err -> ErrorBox(s.message, loader::reload)
+            is Load.Err -> ErrorBox(if (s.message == noMatch) noMatch else ytError(s.message), loader::reload)
             is Load.Ok -> MixList(remember(s.value, hidden) { hidden.keep(s.value) }, r.title, current.track?.id)
         }
     }

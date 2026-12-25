@@ -56,7 +56,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -80,9 +79,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.Player
 import app.chudmusic.R
 import app.chudmusic.audio.SpectrumAnalyzer
-import androidx.media3.common.Player
 import app.chudmusic.model.Source
 import app.chudmusic.model.Track
 import app.chudmusic.playback.PlayerConnection
@@ -96,6 +96,7 @@ import app.chudmusic.ui.theme.LcdFamily
 import app.chudmusic.ui.theme.Radii
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 enum class Panel { COVER, LYRICS, QUEUE, EQ }
 
@@ -104,12 +105,12 @@ enum class Panel { COVER, LYRICS, QUEUE, EQ }
 fun NowPlaying(onClose: () -> Unit) {
     val ui = LocalUi.current
     val c = Chud.colors
-    val st by ui.g.player.state.collectAsState()
-    val eq by ui.g.settings.eq.collectAsState(initial = app.chudmusic.data.EqState())
+    val st by ui.g.player.state.collectAsStateWithLifecycle()
+    val eq by ui.g.settings.eq.collectAsStateWithLifecycle(initialValue = app.chudmusic.data.EqState())
     var panel by rememberSaveable { mutableStateOf(Panel.COVER) }
     var speedDialog by remember { mutableStateOf(false) }
     var sleepDialog by remember { mutableStateOf(false) }
-    val sleep by ui.g.sleep.state.collectAsState()
+    val sleep by ui.g.sleep.state.collectAsStateWithLifecycle()
     val t = st.track
 
     Column(Modifier.fillMaxSize().background(c.bg0).systemBarsPadding()) {
@@ -199,9 +200,8 @@ private fun CoverPanel(t: Track) {
 fun Lcd(t: Track, streamTitle: String?, playing: Boolean, eqOn: Boolean, compact: Boolean, modifier: Modifier = Modifier) {
     val c = Chud.colors
     val ui = LocalUi.current
-    val pos by ui.g.player.position.collectAsState()
-    val st by ui.g.player.state.collectAsState()
-    val sleep by ui.g.sleep.state.collectAsState()
+    val st by ui.g.player.state.collectAsStateWithLifecycle()
+    val sleep by ui.g.sleep.state.collectAsStateWithLifecycle()
     val glow = if (c.isDark) Shadow(c.lcdGlow, Offset.Zero, 12f) else null
     val big = TextStyle(fontFamily = LcdFamily, fontSize = if (compact) 24.sp else 30.sp, color = c.lcdFg, shadow = glow)
     val small = TextStyle(fontFamily = LcdFamily, fontSize = 19.sp, color = c.lcdFg.copy(alpha = 0.85f), shadow = glow)
@@ -228,12 +228,16 @@ fun Lcd(t: Track, streamTitle: String?, playing: Boolean, eqOn: Boolean, compact
         Row(verticalAlignment = Alignment.Bottom) {
             Spectrum(playing, Modifier.weight(1f).height(if (compact) 26.dp else 40.dp))
             Spacer(Modifier.width(12.dp))
-            Text(
-                if (t.isRadio) stringResource(R.string.player_live).uppercase() else formatTime(pos),
-                style = big.copy(fontSize = if (compact) 24.sp else 30.sp),
-            )
+            if (t.isRadio) Text(stringResource(R.string.player_live).uppercase(), style = big) else LcdTime(big)
         }
     }
+}
+
+/** Apart, so that only these digits are drawn again as the time goes, not the whole display. */
+@Composable
+private fun LcdTime(style: TextStyle) {
+    val pos by LocalUi.current.g.player.position.collectAsStateWithLifecycle()
+    Text(formatTime(pos), style = style)
 }
 
 private fun formatLabel(t: Track): String {
@@ -253,14 +257,20 @@ private fun formatLabel(t: Track): String {
 fun Spectrum(playing: Boolean, modifier: Modifier = Modifier, bands: Int = 24, segments: Int = 8) {
     val c = Chud.colors
     val analyzer = remember(bands) { SpectrumAnalyzer(bands) }
-    var levels by remember(bands) { mutableStateOf(FloatArray(bands)) }
-    // One frame per vsync while there is something to show; idle once the bars have fallen.
+    /** Lit segments of each bar: drawn again only when one of them changes. */
+    var lit by remember(bands, segments) { mutableStateOf(IntArray(bands)) }
     LaunchedEffect(analyzer, playing) {
+        var last = 0L
+        // Idle once the bars have fallen.
         while (true) {
-            withFrameMillis { }
-            val b = analyzer.bars(playing)
-            levels = b.copyOf()
-            if (!playing && b.all { it < 0.01f }) break
+            val now = withFrameMillis { it }
+            // At most 60 times a second: a 120 Hz screen would work twice as much, for bars that fall twice as fast.
+            if (now - last < 15) continue
+            last = now
+            val levels = analyzer.bars(playing)
+            val next = IntArray(bands) { (levels[it] * segments + 0.5f).toInt() }
+            if (!next.contentEquals(lit)) lit = next
+            if (!playing && levels.all { it < 0.01f }) break
         }
     }
     Canvas(modifier) {
@@ -268,11 +278,10 @@ fun Spectrum(playing: Boolean, modifier: Modifier = Modifier, bands: Int = 24, s
         val w = (size.width - gap * (bands - 1)) / bands
         val segH = (size.height - gap * (segments - 1)) / segments
         for (i in 0 until bands) {
-            val lit = (levels[i] * segments + 0.5f).toInt()
             for (s in 0 until segments) {
                 val x = i * (w + gap)
                 val y = size.height - (s + 1) * segH - s * gap
-                drawRoundRect(if (s < lit) c.lcdFg else c.lcdDim, Offset(x, y), Size(w, segH), CornerRadius(1.5f))
+                drawRoundRect(if (s < lit[i]) c.lcdFg else c.lcdDim, Offset(x, y), Size(w, segH), CornerRadius(1.5f))
             }
         }
     }
@@ -282,7 +291,7 @@ fun Spectrum(playing: Boolean, modifier: Modifier = Modifier, bands: Int = 24, s
 private fun SeekBar(durationMs: Long) {
     val ui = LocalUi.current
     val c = Chud.colors
-    val pos by ui.g.player.position.collectAsState()
+    val pos by ui.g.player.position.collectAsStateWithLifecycle()
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
     val value = if (dragging) dragValue else if (durationMs > 0) (pos.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
@@ -347,7 +356,7 @@ private fun Transport(st: app.chudmusic.playback.PlayerConnection.State) {
 @Composable
 private fun SpeedDialog(onDismiss: () -> Unit) {
     val ui = LocalUi.current
-    val speed by ui.g.settings.speed.collectAsState(initial = 1f)
+    val speed by ui.g.settings.speed.collectAsStateWithLifecycle(initialValue = 1f)
     var v by remember(speed) { mutableFloatStateOf(speed) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -355,7 +364,7 @@ private fun SpeedDialog(onDismiss: () -> Unit) {
         text = {
             Column {
                 Text("×" + "%.2f".format(v), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
-                Slider(value = v, onValueChange = { v = (it * 20).toInt() / 20f }, valueRange = 0.5f..2f, steps = 29)
+                Slider(value = v, onValueChange = { v = (it * 20).roundToInt() / 20f }, valueRange = 0.5f..2f, steps = 29)
                 Text(stringResource(R.string.player_speed_note), style = MaterialTheme.typography.bodySmall, color = Chud.colors.text1)
             }
         },
@@ -368,7 +377,7 @@ private fun SpeedDialog(onDismiss: () -> Unit) {
 private fun SleepDialog(track: Track?, onDismiss: () -> Unit) {
     val ui = LocalUi.current
     val c = Chud.colors
-    val state by ui.g.sleep.state.collectAsState()
+    val state by ui.g.sleep.state.collectAsStateWithLifecycle()
     var custom by remember { mutableStateOf("") }
     fun minutes(n: Int) { ui.g.sleep.inMinutes(n); ui.snack(ui.str(R.string.sleep_set, n)); onDismiss() }
     val typed = custom.toIntOrNull()?.takeIf { it in 1..SleepTimer.MAX_MINUTES }

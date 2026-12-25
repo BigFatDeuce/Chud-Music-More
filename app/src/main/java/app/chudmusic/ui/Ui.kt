@@ -21,6 +21,7 @@ import app.chudmusic.library.Library
 import app.chudmusic.library.QueueWindow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -116,6 +117,15 @@ class UiController(
         }
     }
 
+    /** Music asked for by voice: what the library has, else a YouTube Music search. Nothing named: the queue goes on, or a random pick. */
+    fun playSearch(query: String) {
+        scope.launch {
+            if (query.isBlank() && g.player.state.first { it.connected }.track != null) { g.player.play(); return@launch }
+            val found = withContext(Dispatchers.IO) { if (query.isBlank()) g.library.random(g.randomSeed.value, 100) else g.library.search(query, 100) }
+            if (found.isNotEmpty()) play(found) else if (query.isNotBlank()) searchYouTube(query)
+        }
+    }
+
     // ── Pictures of playlists ───────────────────────────────────────────────────────────────
 
     fun setPlaylistCover(p: PlaylistRef, picture: Uri?) {
@@ -207,6 +217,7 @@ class UiController(
     /** Runs a YouTube Music search in the YouTube tab. */
     fun searchYouTube(query: String) {
         g.ytQuery.value = query
+        playerOpen = false
         nav.navigate(Routes.YouTube) {
             popUpTo(nav.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
@@ -236,7 +247,7 @@ class UiController(
             ids.chunked(500).forEach { g.db.tracks().leaveLibrary(it) }
             withContext(Dispatchers.Main) {
                 snack(context.resources.getQuantityString(R.plurals.lib_removed, ids.size, ids.size), str(R.string.undo)) {
-                    scope.launch(Dispatchers.IO) { g.db.sources().unexclude(ids); g.scanner.scanAll() }
+                    scope.launch(Dispatchers.IO) { ids.chunked(500).forEach { g.db.sources().unexclude(it) }; g.scanner.scanAll() }
                 }
             }
         }

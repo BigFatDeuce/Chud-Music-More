@@ -20,6 +20,7 @@ object Matcher {
     private val NOISE_BRACKET = Regex("""[(\[][^)\]]*\b(?:remaster(?:ed)?|official|video|audio|lyrics?|clip|hd|4k)\b[^)\]]*[)\]]""")
     private val NON_WORD = Regex("""[^\p{L}\p{N}]+""")
     private val MARKS = Regex("""\p{M}+""")
+    private val ARTIST_SPLIT = Regex("""\s*(?:,|;|&|\bfeat\.?|\bft\.?)\s*""", RegexOption.IGNORE_CASE)
 
     /** Words of fan uploads and altered versions: "Letra", "lyrics", "cover", "sped up"… */
     private val ALTERED = Regex("""\b(?:letra|lyrics?|paroles|traduc\w*|subtitulad\w*|legendad\w*|cover|karaoke|instrumental|nightcore|sped up|slowed|reverb|8d|bass boosted|remix|live|acoustic|acustic\w*)\b""")
@@ -73,5 +74,5 @@ object Matcher {
 
     /** "A, B feat. C" → [A, B, C]. */
     fun splitArtists(s: String?): List<String> =
-        s.orEmpty().split(Regex("""\s*(?:,|;|&|\bfeat\.?|\bft\.?)\s*""", RegexOption.IGNORE_CASE)).map { it.trim() }.filter { it.isNotEmpty() }
+        s.orEmpty().split(ARTIST_SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
 }

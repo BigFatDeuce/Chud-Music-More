@@ -1,11 +1,13 @@
 package app.chudmusic.playback
 
 import android.content.Context
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionError
 import app.chudmusic.R
 import app.chudmusic.graph
 import app.chudmusic.model.Track
@@ -36,31 +38,34 @@ class LibraryCallback(
     override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String): ListenableFuture<LibraryResult<MediaItem>> =
         scope.future(Dispatchers.IO) {
             val t = resolve(mediaId).firstOrNull()?.first
-            if (t != null) LibraryResult.ofItem(MediaItems.toItem(t, mediaId = mediaId), null) else LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+            if (t != null) LibraryResult.ofItem(MediaItems.toItem(t, mediaId = mediaId), null) else LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
         }
 
     override fun onGetChildren(
         session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String, page: Int, pageSize: Int, params: LibraryParams?,
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future(Dispatchers.IO) {
-        val lib = g.library.state.value
-        val items: List<MediaItem> = when {
-            parentId == ROOT -> listOf(
-                MediaItems.folder(PLAYLISTS, s(R.string.nav_playlists)),
-                MediaItems.folder(ALBUMS, s(R.string.lib_albums)),
-                MediaItems.folder(ARTISTS, s(R.string.lib_artists)),
-                MediaItems.folder(RECENT, s(R.string.home_recent)),
-                MediaItems.folder(RADIOS, s(R.string.nav_radio)),
-            )
-            parentId == PLAYLISTS -> g.db.playlists().all().map { p ->
-                MediaItems.folder("pl:${p.id}", p.name, art = p.cover ?: g.db.playlists().covers(p.id).firstOrNull(), playable = false)
-            } + g.db.smart().all().map { p -> MediaItems.folder("sp:${p.id}", p.name, art = p.cover, playable = false) }
-            parentId == ALBUMS -> lib.albums.map { a -> MediaItems.folder("al:${a.key}", a.title, a.artist, a.cover) }
-            parentId == ARTISTS -> lib.artists.map { a -> MediaItems.folder("ar:${a.name}", a.name, null, a.cover) }
-            parentId == RADIOS -> g.radio.favoritesNow().mapIndexed { i, st -> MediaItems.toItem(st, mediaId = "ctx:$RADIOS|$i") }
-            else -> list(parentId).mapIndexed { i, t -> MediaItems.toItem(t, mediaId = "ctx:$parentId|$i") }
+        val lib = g.library.now()
+        // Only the page asked for is built: a big library has thousands of albums.
+        fun <T> shown(list: List<T>, item: (Int, T) -> MediaItem) =
+            LibraryResult.ofItemList(ImmutableList.copyOf(pageOf(list.size, page, pageSize).map { item(it, list[it]) }), params)
+        when (parentId) {
+            ROOT -> shown(
+                listOf(
+                    MediaItems.folder(PLAYLISTS, s(R.string.nav_playlists)),
+                    MediaItems.folder(ALBUMS, s(R.string.lib_albums)),
+                    MediaItems.folder(ARTISTS, s(R.string.lib_artists)),
+                    MediaItems.folder(RECENT, s(R.string.home_recent)),
+                    MediaItems.folder(RADIOS, s(R.string.nav_radio)),
+                ),
+            ) { _, folder -> folder }
+            PLAYLISTS -> shown(
+                g.db.playlists().all().map { p -> MediaItems.folder("pl:${p.id}", p.name, art = p.cover ?: g.db.playlists().covers(p.id).firstOrNull()) } +
+                    g.db.smart().all().map { p -> MediaItems.folder("sp:${p.id}", p.name, art = p.cover) },
+            ) { _, folder -> folder }
+            ALBUMS -> shown(lib.albums) { _, a -> MediaItems.folder("al:${a.key}", a.title, a.artist, a.cover) }
+            ARTISTS -> shown(lib.artists) { _, a -> MediaItems.folder("ar:${a.name}", a.name, null, a.cover) }
+            else -> shown(list(parentId)) { i, t -> MediaItems.toItem(t, mediaId = "ctx:$parentId|$i") }
         }
-        val from = (page * pageSize).coerceAtMost(items.size)
-        LibraryResult.ofItemList(ImmutableList.copyOf(items.subList(from, (from + pageSize).coerceAtMost(items.size))), params)
     }
 
     /** The tracks of a browsable list. */
@@ -92,6 +97,8 @@ class LibraryCallback(
     override fun onSetMediaItems(
         mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future(Dispatchers.IO) {
+        // "Play … on Chud Music", said to the Assistant or in the car.
+        mediaItems.singleOrNull()?.requestMetadata?.searchQuery?.let { return@future spoken(it) }
         // One browsed item stands for its whole list.
         if (mediaItems.size == 1 && mediaItems[0].mediaId.startsWith("ctx:")) {
             val resolved = resolve(mediaItems[0].mediaId)
@@ -102,6 +109,19 @@ class LibraryCallback(
         val own = isOwn(controller)
         val items = mediaItems.mapNotNull { rebuild(it, own) }
         MediaSession.MediaItemsWithStartPosition(items, startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)), startPositionMs)
+    }
+
+    /** What matches [query]; when nothing is named, the last queue, else some of the library. */
+    private suspend fun spoken(query: String): MediaSession.MediaItemsWithStartPosition {
+        if (query.isBlank()) lastQueue()?.let { return it }
+        val found = if (query.isBlank()) g.library.random(g.randomSeed.value, SPOKEN_MAX) else g.library.search(query, SPOKEN_MAX)
+        // Refused rather than an empty list, which would take the place of what is playing.
+        if (found.isEmpty()) throw UnsupportedOperationException("nothing found")
+        return MediaSession.MediaItemsWithStartPosition(found.map { MediaItems.toItem(it) }, 0, C.TIME_UNSET)
+    }
+
+    private suspend fun lastQueue(): MediaSession.MediaItemsWithStartPosition? = saved()?.takeIf { it.tracks.isNotEmpty() }?.let { q ->
+        MediaSession.MediaItemsWithStartPosition(q.tracks.mapIndexed { i, t -> MediaItems.toItem(t, q.queued.getOrElse(i) { false }) }, q.index.coerceIn(0, q.tracks.lastIndex), q.positionMs)
     }
 
     override fun onAddMediaItems(mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: List<MediaItem>): ListenableFuture<List<MediaItem>> =
@@ -134,17 +154,13 @@ class LibraryCallback(
     override fun onGetSearchResult(
         session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, page: Int, pageSize: Int, params: LibraryParams?,
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future(Dispatchers.IO) {
-        val items = g.library.search(query, 100).mapIndexed { i, t -> MediaItems.toItem(t, mediaId = "ctx:search:$query|$i") }
-        val from = (page * pageSize).coerceAtMost(items.size)
-        LibraryResult.ofItemList(ImmutableList.copyOf(items.subList(from, (from + pageSize).coerceAtMost(items.size))), params)
+        val found = g.library.search(query, 100)
+        LibraryResult.ofItemList(ImmutableList.copyOf(pageOf(found.size, page, pageSize).map { MediaItems.toItem(found[it], mediaId = "ctx:search:$query|$it") }), params)
     }
 
     /** "Play" from the system (Bluetooth button, media resumption card) with nothing loaded: the last queue. */
     override fun onPlaybackResumption(mediaSession: MediaSession, controller: MediaSession.ControllerInfo, isForPlayback: Boolean): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
-        scope.future(Dispatchers.IO) {
-            val q = saved() ?: throw UnsupportedOperationException("nothing to resume")
-            MediaSession.MediaItemsWithStartPosition(q.tracks.mapIndexed { i, t -> MediaItems.toItem(t, q.queued.getOrElse(i) { false }) }, q.index, q.positionMs)
-        }
+        scope.future(Dispatchers.IO) { lastQueue() ?: throw UnsupportedOperationException("nothing to resume") }
 
     companion object {
         const val ROOT = "root"
@@ -153,6 +169,13 @@ class LibraryCallback(
         const val ARTISTS = "artists"
         const val RECENT = "recent"
         const val RADIOS = "radios"
+        private const val SPOKEN_MAX = 100
+
+        /** The places of a list of [count] that a page holds. The numbers come from another app: whatever they are, it is a part of the list. */
+        internal fun pageOf(count: Int, page: Int, size: Int): IntRange {
+            val from = (page.toLong() * size).coerceIn(0, count.toLong())
+            return from.toInt() until (from + size).coerceIn(from, count.toLong()).toInt()
+        }
 
         /** The controller is this app itself: same package and same Linux user id. */
         fun trustsTrackExtras(pkg: String, uid: Int, ownPkg: String, ownUid: Int) = pkg == ownPkg && uid == ownUid

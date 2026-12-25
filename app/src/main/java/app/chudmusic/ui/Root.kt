@@ -48,7 +48,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,6 +59,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -119,6 +122,9 @@ fun ChudRoot() {
     val importer = rememberPlaylistImporter(ui)
     app.chudmusic.ui.playlists.CoverPicker(ui)
 
+    // The menus of every screen look things up in the library: it stays up to date while the app is in sight.
+    val lifecycle = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { g.library.state.collect {} } }
     // A search field left focused under the player would bring the keyboard up over it.
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     LaunchedEffect(ui.playerOpen) { if (ui.playerOpen) focus.clearFocus() }
@@ -129,6 +135,7 @@ fun ChudRoot() {
                 is PlaybackService.PlayerEvent.Skipped -> {
                     val reason = when (e.reason) {
                         PlaybackService.SkipReason.MISSING -> R.string.err_reason_missing
+                        PlaybackService.SkipReason.UNAVAILABLE -> R.string.err_reason_unavailable
                         PlaybackService.SkipReason.NETWORK -> R.string.err_reason_network
                         PlaybackService.SkipReason.AUTH -> R.string.err_reason_auth
                         PlaybackService.SkipReason.FORMAT -> R.string.err_reason_format
@@ -146,6 +153,7 @@ fun ChudRoot() {
         Incoming.items.collect { item ->
             when (item) {
                 is Incoming.Item.PlaylistFile -> importer(item.uri)
+                is Incoming.Item.PlaySearch -> ui.playSearch(item.query)
                 is Incoming.Item.SharedText -> {
                     // Read by the same rules as a link pasted in the search box (and as on the PC).
                     val link = app.chudmusic.youtube.MusicLink.find(item.text)
@@ -249,8 +257,8 @@ private fun androidx.navigation.NavDestination.hierarchy() = generateSequence(th
 private fun MiniPlayer(onOpen: () -> Unit) {
     val ui = LocalUi.current
     val c = Chud.colors
-    val st by ui.g.player.state.collectAsState()
-    val pos by ui.g.player.position.collectAsState()
+    val st by ui.g.player.state.collectAsStateWithLifecycle()
+    val pos by ui.g.player.position.collectAsStateWithLifecycle()
     val t = st.track ?: return
     Column(Modifier.fillMaxWidth().background(c.bg2).clickable(onClick = onOpen)) {
         if (!t.isRadio) {

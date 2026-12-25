@@ -24,7 +24,9 @@ class EmbeddedLyrics(private val context: Context, private val sources: NetworkS
     /** The lyrics in [t]'s file, or null (no lyrics, not a file, file unreadable). */
     suspend fun of(t: Track): Lyrics.Result? = withContext(Dispatchers.IO) {
         if (t.source != Source.LOCAL && t.source != Source.NETWORK) return@withContext null
-        val text = synchronized(cache) { cache[t.id] } ?: (runCatching { read(t) }.getOrNull() ?: "").also { synchronized(cache) { cache[t.id] = it } }
+        val known = synchronized(cache) { cache[t.id] }
+        // Only what the file says is remembered ("" when it holds none): one that could not be read is read again.
+        val text = known ?: runCatching { read(t).orEmpty() }.getOrNull()?.also { synchronized(cache) { cache[t.id] = it } }
         toResult(text)
     }
 
@@ -34,7 +36,7 @@ class EmbeddedLyrics(private val context: Context, private val sources: NetworkS
                 Parser.find(object : Parser.Bytes {
                     override val length = ch.size()
                     override fun read(pos: Long, len: Int): ByteArray {
-                        val b = ByteBuffer.allocate(len.coerceAtMost((length - pos).coerceAtLeast(0).toInt()))
+                        val b = ByteBuffer.allocate(within(pos, len))
                         while (b.hasRemaining()) { if (ch.read(b, pos + b.position()) <= 0) break }
                         return b.array().copyOf(b.position())
                     }
@@ -45,9 +47,10 @@ class EmbeddedLyrics(private val context: Context, private val sources: NetworkS
             val (id, path) = NetworkSources.parse(Uri.parse(t.uri)) ?: return null
             CachedRemoteFile(sources.fsBlocking(id).second.open(path)).use { f ->
                 Parser.find(object : Parser.Bytes {
-                    override val length = f.length
+                    // Some WebDAV servers do not say how long a file is: it is read to its end.
+                    override val length = f.length.takeIf { it >= 0 } ?: Long.MAX_VALUE
                     override fun read(pos: Long, len: Int): ByteArray {
-                        val n = len.coerceAtMost((length - pos).coerceAtLeast(0).toInt())
+                        val n = within(pos, len)
                         val b = ByteArray(n)
                         var got = 0
                         while (got < n) { val r = f.read(pos + got, b, got, n - got); if (r <= 0) break; got += r }
@@ -73,6 +76,9 @@ class EmbeddedLyrics(private val context: Context, private val sources: NetworkS
         interface Bytes {
             val length: Long
             fun read(pos: Long, len: Int): ByteArray
+
+            /** How much of [len] bytes from [pos] the file has. */
+            fun within(pos: Long, len: Int): Int = minOf(len.toLong(), length - pos).coerceAtLeast(0).toInt()
         }
 
         private val VORBIS_KEYS = listOf("SYNCEDLYRICS", "LYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS")

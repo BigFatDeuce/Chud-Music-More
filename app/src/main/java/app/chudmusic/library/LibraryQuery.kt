@@ -67,7 +67,13 @@ class PagedTracks(val rows: LongArray, private val load: suspend (List<Long>) ->
                 fresh.add(p)
             }
             val ids = rows.copyOfRange(p * PAGE, minOf((p + 1) * PAGE, rows.size)).toList()
-            held.putAll(load(ids))
+            try {
+                held.putAll(load(ids))
+            } catch (e: Throwable) {
+                // Interrupted (another list took its place, the screen was left): still to be read.
+                fresh.remove(p)
+                throw e
+            }
         }
     }
 

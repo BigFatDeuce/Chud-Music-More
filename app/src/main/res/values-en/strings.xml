@@ -74,6 +74,7 @@
     <string name="menu_share">Share</string>
     <string name="err_skipped">“%1$s” skipped: %2$s</string>
     <string name="err_reason_missing">file not found</string>
+    <string name="err_reason_unavailable">video removed or blocked by YouTube</string>
     <string name="err_reason_network">network unreachable</string>
     <string name="err_reason_format">format not supported by Android</string>
     <string name="err_reason_other">cannot be played</string>
@@ -133,6 +134,8 @@
     <string name="yt_empty_text">Search for a song, an album or an artist, or paste a YouTube or Spotify link (song, album, playlist). The sound is played directly by Chud Music: no ads, no Google account, nothing is downloaded.</string>
     <string name="yt_no_result">No results.</string>
     <string name="yt_error">YouTube Music is not responding: %1$s</string>
+    <string name="yt_err_unreadable">YouTube Music’s answer could not be read. Try again a little later.</string>
+    <string name="yt_more_failed">The rest could not be loaded.</string>
     <string name="yt_error_generic">This YouTube link cannot be played.</string>
     <string name="yt_artist_not_found">“%1$s” was not found on YouTube Music.</string>
     <string name="yt_top_songs">Top songs</string>
@@ -226,7 +229,7 @@
     <string name="net_http_short">password sent unencrypted (no HTTPS)</string>
     <string name="net_http_warning">Without HTTPS, the password travels unencrypted over the network. Use it only on your home network.</string>
     <string name="net_test">Test</string>
-    <string name="net_test_ok">Connected: %1$d folders, %2$d audio files here.</string>
+    <string name="net_test_ok">Connected. Here: folders %1$d, audio files %2$d.</string>
     <string name="net_auth_failed">User name or password refused.</string>
     <string name="net_browse">Choose the music folder</string>
     <string name="net_use_folder">Use this folder</string>
@@ -282,7 +285,7 @@
     <string name="net_find">Search the network</string>
     <string name="net_find_again">Search again</string>
     <string name="net_find_stop">Stop</string>
-    <string name="net_find_text">Finds the PCs and NAS switched on on your Wi-Fi.</string>
+    <string name="net_find_text">Finds the PCs and NAS running on your Wi-Fi.</string>
     <string name="net_finding">Looking for servers… %1$d/%2$d</string>
     <string name="net_find_none">No server found. Check that the phone is on the same Wi-Fi as the PC or NAS and that file sharing is on there. You can also type the address by hand.</string>
     <string name="net_find_no_wifi">The phone is not on Wi-Fi: the search only sees the local network.</string>
@@ -615,6 +618,7 @@
     <string name="net_err_auth">The server refuses the user name or password. Tap to correct them.</string>
     <string name="net_err_unreachable">The server does not answer. Check that it is on and that the phone is on the same network; the scan will go on by itself. Its tracks are kept.</string>
     <string name="net_err_folder">The chosen folder is no longer on the server. Tap to choose another. Its tracks are kept.</string>
+    <string name="net_err_empty">There is no music left in this share: a disk of the server may not be mounted. Its tracks are kept. If you emptied it, tap to remove it.</string>
     <string name="net_err_other">Scan failed: %1$s. Tap to check the settings. Its tracks are kept.</string>
     <string name="net_test_unreachable">The server does not answer (%1$s). Check the address, that it is on, and that the phone is on the same Wi-Fi (or VPN).</string>
     <string name="net_test_no_network">The phone has no network: turn on Wi-Fi or mobile data.</string>

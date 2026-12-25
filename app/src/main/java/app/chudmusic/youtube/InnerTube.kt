@@ -2,6 +2,7 @@ package app.chudmusic.youtube
 
 import app.chudmusic.model.Track
 import app.chudmusic.net.Http
+import app.chudmusic.net.HttpException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -19,19 +20,22 @@ import java.io.IOException
 class InnerTube(private val hl: () -> String = { "fr" }, private val gl: () -> String = { "FR" }) {
 
     private val json = Json { ignoreUnknownKeys = true }
-    @Volatile private var clientVersion: String? = null
-    @Volatile private var visitorData: String? = null
+    private var clientVersion: String? = null
+    private var askedAt: Long? = null
 
-    /** The current WEB_REMIX version, read from the site once (a too-old one is refused one day). */
+    /**
+     * The current WEB_REMIX version (a too-old one is refused one day), read once from what the site
+     * gives its service worker: its home page is a consent page in Europe. While it cannot be read,
+     * the version this app was built with serves, and it is asked again from time to time.
+     */
+    @Synchronized
     private fun version(): String {
         clientVersion?.let { return it }
-        val v = runCatching {
-            val html = Http.getText("https://music.youtube.com/", mapOf("User-Agent" to Http.BROWSER_UA, "Accept-Language" to "${hl()};q=0.9"))
-            visitorData = Regex(""""VISITOR_DATA":"([^"]+)"""").find(html)?.groupValues?.get(1)
-            Regex(""""INNERTUBE_CLIENT_VERSION":"([^"]+)"""").find(html)?.groupValues?.get(1)
-        }.getOrNull() ?: FALLBACK_VERSION
-        clientVersion = v
-        return v
+        val now = System.nanoTime()
+        if (askedAt?.let { now - it < ASK_AGAIN_NS } == true) return FALLBACK_VERSION
+        askedAt = now
+        clientVersion = runCatching { versionIn(Http.getText("https://music.youtube.com/sw.js_data", mapOf("User-Agent" to Http.BROWSER_UA))) }.getOrNull()
+        return clientVersion ?: FALLBACK_VERSION
     }
 
     private fun call(endpoint: String, extra: JsonObject.() -> Map<String, JsonElement> = { emptyMap() }, query: String = "", body: (MutableMap<String, JsonElement>) -> Unit): JsonElement {
@@ -43,7 +47,6 @@ class InnerTube(private val hl: () -> String = { "fr" }, private val gl: () -> S
                     put("clientVersion", v)
                     put("hl", hl())
                     put("gl", gl())
-                    visitorData?.let { put("visitorData", it) }
                 }
             }
         }.let { base ->
@@ -57,14 +60,20 @@ class InnerTube(private val hl: () -> String = { "fr" }, private val gl: () -> S
             put("Referer", "https://music.youtube.com/")
             put("X-YouTube-Client-Name", "67")
             put("X-YouTube-Client-Version", v)
-            visitorData?.let { put("X-Goog-Visitor-Id", it) }
         }
         val text = try {
             Http.postJson("https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false$query", payload.toString(), headers)
+        } catch (e: HttpException) {
+            throw YouTubeException("HTTP ${e.code}", e)
         } catch (e: IOException) {
             throw YouTubeException("network", e)
         }
-        return json.parseToJsonElement(text)
+        return try {
+            json.parseToJsonElement(text)
+        } catch (e: IllegalArgumentException) {
+            // A page (consent, "unusual traffic") instead of the API's answer.
+            throw YouTubeException("unreadable", e)
+        }
     }
 
     private fun MutableMap<String, JsonElement>.put(key: String, value: String) { this[key] = kotlinx.serialization.json.JsonPrimitive(value) }
@@ -121,12 +130,16 @@ class InnerTube(private val hl: () -> String = { "fr" }, private val gl: () -> S
         val list = thumbs.findAll("thumbnails").firstOrNull().arr.ifEmpty { thumbs.arr }
         val best = list.maxByOrNull { it["width"].str?.toIntOrNull() ?: 0 } ?: return null
         val url = best["url"].str ?: return null
-        return url.replace(Regex("""=w\d+-h\d+"""), "=w544-h544").let { if (it.startsWith("//")) "https:$it" else it }
+        return url.replace(THUMB_SIZE, "=w544-h544").let { if (it.startsWith("//")) "https:$it" else it }
     }
 
     private data class Byline(val artists: List<Pair<String, String?>>, val album: Pair<String, String?>?, val durationMs: Long?, val year: String?)
 
     private val SEPARATOR = Regex("""^\s*[•·&,]\s*$""")
+    private val THUMB_SIZE = Regex("""=w\d+-h\d+""")
+    private val YEAR = Regex("""^(19|20)\d{2}$""")
+    private val FOUR_DIGITS = Regex("""^\d{4}$""")
+    private val VIEWS = Regex("""(vues|views|lectures|plays)""", RegexOption.IGNORE_CASE)
     private val KINDS = setOf("Titre", "Song", "Vidéo", "Video", "Épisode", "Episode", "Single", "EP", "Album", "Artiste", "Artist", "Chanson")
 
     private fun byline(runs: List<JsonElement>): Byline {
@@ -143,14 +156,14 @@ class InnerTube(private val hl: () -> String = { "fr" }, private val gl: () -> S
                 else -> when {
                     SEPARATOR.matches(t) -> {}
                     parseDuration(t) != null -> duration = parseDuration(t)
-                    Regex("""^(19|20)\d{2}$""").matches(t.trim()) -> year = t.trim()
+                    YEAR.matches(t.trim()) -> year = t.trim()
                     else -> plain += t.trim()
                 }
             }
         }
         // Videos and some songs have their artist as plain text: "Artiste • 1,2 M de vues • 3:45".
         if (artists.isEmpty()) {
-            plain.firstOrNull { it !in KINDS && !Regex("""(vues|views|lectures|plays)""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+            plain.firstOrNull { it !in KINDS && !VIEWS.containsMatchIn(it) }
                 ?.let { artists += it to null }
         }
         return Byline(artists, album, duration, year)
@@ -182,7 +195,7 @@ class InnerTube(private val hl: () -> String = { "fr" }, private val gl: () -> S
         val title = flexRuns(r, 0).joinToString("") { it["text"].str.orEmpty() }
         val runs = flexRuns(r, 1)
         val b = byline(runs)
-        val kind = runs.firstOrNull()?.get("text").str?.takeIf { pageType(runs.first()) == null && parseDuration(it) == null && !Regex("^\\d{4}$").matches(it) }
+        val kind = runs.firstOrNull()?.get("text").str?.takeIf { pageType(runs.first()) == null && parseDuration(it) == null && !FOUR_DIGITS.matches(it) }
         return YtAlbumItem(id, title, b.artists.firstOrNull()?.first, b.artists.firstOrNull()?.second, b.year, kind, cover(r.path("thumbnail")))
     }
 
@@ -198,7 +211,7 @@ class InnerTube(private val hl: () -> String = { "fr" }, private val gl: () -> S
         if (!id.startsWith("MPRE")) return null
         val subRuns = r.path("subtitle", "runs").arr
         val b = byline(subRuns)
-        val kind = subRuns.firstOrNull()?.get("text").str?.takeIf { pageType(subRuns.first()) == null && !Regex("^\\d{4}$").matches(it.trim()) }
+        val kind = subRuns.firstOrNull()?.get("text").str?.takeIf { pageType(subRuns.first()) == null && !FOUR_DIGITS.matches(it.trim()) }
         return YtAlbumItem(id, r["title"].text ?: "", b.artists.firstOrNull()?.first, b.artists.firstOrNull()?.second, b.year, kind, cover(r.path("thumbnailRenderer")))
     }
 
@@ -218,8 +231,8 @@ class InnerTube(private val hl: () -> String = { "fr" }, private val gl: () -> S
         val artistRun = artistRuns.firstOrNull { pageType(it) == "MUSIC_PAGE_TYPE_ARTIST" }
         val artist = artistRun?.get("text").str ?: header["straplineTextOne"].text
         val subRuns = header.path("subtitle", "runs").arr
-        val year = subRuns.mapNotNull { it["text"].str?.trim() }.firstOrNull { Regex("^(19|20)\\d{2}$").matches(it) }
-        val kind = subRuns.firstOrNull()?.get("text").str?.trim()?.takeIf { !Regex("^\\d{4}$").matches(it) }
+        val year = subRuns.mapNotNull { it["text"].str?.trim() }.firstOrNull { YEAR.matches(it) }
+        val kind = subRuns.firstOrNull()?.get("text").str?.trim()?.takeIf { !FOUR_DIGITS.matches(it) }
         val coverUrl = cover(header.path("thumbnail"))
         val base = Track.youtube("x", "", artist, title, cover = coverUrl, artistId = browseId(artistRun), albumId = browseId)
         val shelf = res.findAll("musicShelfRenderer").firstOrNull()
@@ -245,8 +258,9 @@ class InnerTube(private val hl: () -> String = { "fr" }, private val gl: () -> S
             s["musicCarouselShelfRenderer"]?.let { c ->
                 val title = c.path("header", "musicCarouselShelfBasicHeaderRenderer", "title").text ?: ""
                 val items = c["contents"].arr.mapNotNull { it["musicTwoRowItemRenderer"] }
-                val albums = items.mapNotNull { twoRowToAlbum(it) }.map { it.copy(artist = it.artist ?: name, artistId = it.artistId ?: channelId) }
-                val artists = items.mapNotNull { twoRowToArtist(it) }
+                // Once each: a row that names the same page twice would stop the app (lists want distinct keys).
+                val albums = items.mapNotNull { twoRowToAlbum(it) }.distinctBy { it.id }.map { it.copy(artist = it.artist ?: name, artistId = it.artistId ?: channelId) }
+                val artists = items.mapNotNull { twoRowToArtist(it) }.distinctBy { it.id }
                 if (albums.isNotEmpty() || artists.isNotEmpty()) shelves += YtShelf(title, albums, artists)
             }
         }
@@ -285,9 +299,7 @@ class InnerTube(private val hl: () -> String = { "fr" }, private val gl: () -> S
     // ── Matching (local file → YouTube Music), same scoring idea as the PC app ───────────────
 
     fun findArtist(name: String): YtArtistItem? {
-        val items = search(name, YtSearchType.ARTIST).items.filterIsInstance<YtItem.Artist>().map { it.artist }
-        val n = norm(name)
-        return items.firstOrNull { norm(it.name) == n } ?: items.firstOrNull { norm(it.name).contains(n) || n.contains(norm(it.name)) }
+        return sameArtist(name, search(name, YtSearchType.ARTIST).items.filterIsInstance<YtItem.Artist>().map { it.artist })
     }
 
     /** The YouTube Music version of a local file (for "Start mix"): same scorer as pasted links. */
@@ -315,23 +327,39 @@ class InnerTube(private val hl: () -> String = { "fr" }, private val gl: () -> S
         val shelf = res.findAll("musicPlaylistShelfRenderer").firstOrNull()
             ?: throw YouTubeException("not-found")
         val header = res.findFirst("musicResponsiveHeaderRenderer") ?: res.findFirst("musicDetailHeaderRenderer")
-        val tracks = mutableListOf<Track>()
+        val tracks = LinkedHashMap<String, Track>()
+        fun read(truncated: Boolean) = YtPlaylist(id, header["title"].text, if (truncated) tracks.values.take(max) else tracks.values.toList(), truncated)
         var items = shelf["contents"].arr
-        var first = true
-        while (true) {
-            tracks += items.mapNotNull { listItemToTrack(it["musicResponsiveListItemRenderer"]) }
-            val token = (if (first) continuationOf(shelf) else continuationToken(items)) ?: return YtPlaylist(id, header["title"].text, tracks.distinctBy { it.id }, truncated = false)
-            if (tracks.size >= max) return YtPlaylist(id, header["title"].text, tracks.distinctBy { it.id }.take(max), truncated = true)
-            first = false
-            val next = call("browse") { it.put("continuation", token) }
+        var token = continuationOf(shelf)
+        // Pages that bring nothing new and always name a next one would be read for ever.
+        repeat(max / 100 + SPARE_PAGES) {
+            for (item in items) listItemToTrack(item["musicResponsiveListItemRenderer"])?.let { tracks.putIfAbsent(it.id, it) }
+            val asked = token ?: return read(truncated = false)
+            if (tracks.size >= max) return read(truncated = true)
+            val next = call("browse") { it.put("continuation", asked) }
             items = next.findAll("continuationItems").firstOrNull().arr
                 .ifEmpty { next.findAll("musicPlaylistShelfContinuation").firstOrNull()?.get("contents").arr }
-            if (items.isEmpty()) return YtPlaylist(id, header["title"].text, tracks.distinctBy { it.id }, truncated = false)
+            if (items.isEmpty()) return read(truncated = false)
+            token = continuationToken(items)
         }
+        return read(truncated = true)
     }
 
     companion object {
-        const val FALLBACK_VERSION = "1.20251103.01.00"
+        const val FALLBACK_VERSION = "1.20261213.16.00"
+        private const val ASK_AGAIN_NS = 10 * 60 * 1_000_000_000L
+        private const val SPARE_PAGES = 20
+
+        private val VERSION = Regex("""\b1\.\d{8}\.\d{2}\.\d{2}\b""")
+        internal fun versionIn(data: String): String? = VERSION.find(data)?.value
+
+        /** The one of [found] called [name], else one whose name holds the other. A name without a letter or a digit is only itself. */
+        internal fun sameArtist(name: String, found: List<YtArtistItem>): YtArtistItem? {
+            val n = norm(name)
+            if (n.isEmpty()) return found.firstOrNull { it.name.trim().equals(name.trim(), ignoreCase = true) }
+            return found.firstOrNull { norm(it.name) == n }
+                ?: found.firstOrNull { a -> norm(a.name).let { it.isNotEmpty() && (it.contains(n) || n.contains(it)) } }
+        }
 
         private val FILTER = mapOf(
             YtSearchType.SONG to "EgWKAQIIAWoKEAkQBRAKEAMQBA==",
@@ -340,17 +368,29 @@ class InnerTube(private val hl: () -> String = { "fr" }, private val gl: () -> S
             YtSearchType.ARTIST to "EgWKAQIgAWoKEAkQChAFEAMQBA==",
         )
 
+        // Compiled once: "the same song in my library" goes through every title of the library.
+        private val MARKS = Regex("""\p{M}+""")
+        private val NOTE = Regex("""[(\[][^)\]]*(official|video|clip|audio|lyric|paroles|remaster|visualizer|hd|4k)[^)\]]*[)\]]""")
+        private val REMASTER = Regex("""\s-\s.*remaster.*$""")
+        private val GUESTS = Regex("""\b(feat|ft)\.?\s.*$""")
+        private val NOT_WORDS = Regex("""[^\p{L}\p{N}]+""")
+        private val ARTIST_SPLIT = Regex("""\s*(?:,|;|&|/|\bx\b|\bfeat\.?|\bft\.?)\s*""", RegexOption.IGNORE_CASE)
+        private val CHANNEL = Regex("""vevo$|\s*-\s*topic$""", RegexOption.IGNORE_CASE)
+
         /** Accents, case, "(Official Video)", "feat. X", "- Remastered" left out. */
         fun norm(s: String): String = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
-            .replace(Regex("""\p{M}+"""), "")
+            .replace(MARKS, "")
             .lowercase()
-            .replace(Regex("""[(\[][^)\]]*(official|video|clip|audio|lyric|paroles|remaster|visualizer|hd|4k)[^)\]]*[)\]]"""), " ")
-            .replace(Regex("""\s-\s.*remaster.*$"""), " ")
-            .replace(Regex("""\b(feat|ft)\.?\s.*$"""), " ")
-            .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+            .replace(NOTE, " ")
+            .replace(REMASTER, " ")
+            .replace(GUESTS, " ")
+            .replace(NOT_WORDS, " ")
             .trim()
 
-        fun artistsOf(s: String): Set<String> = s.split(Regex("""\s*(?:,|;|&|/|\bx\b|\bfeat\.?|\bft\.?)\s*""", RegexOption.IGNORE_CASE))
-            .map { norm(it.replace(Regex("""vevo$|\s-\s*topic$""", RegexOption.IGNORE_CASE), "")) }.filter { it.isNotBlank() }.toSet()
+        /** "Name - Topic" and "NameVEVO" are YouTube's own channels of the artist "Name". */
+        fun withoutChannel(name: String): String = name.replace(CHANNEL, "")
+
+        fun artistsOf(s: String): Set<String> = s.split(ARTIST_SPLIT)
+            .map { norm(withoutChannel(it)) }.filter { it.isNotBlank() }.toSet()
     }
 }

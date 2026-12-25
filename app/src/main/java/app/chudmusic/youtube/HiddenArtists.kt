@@ -20,8 +20,7 @@ data class HiddenArtist(val id: String? = null, val name: String)
  */
 class HiddenArtists(val list: List<HiddenArtist> = emptyList()) {
     private val ids = list.mapNotNullTo(HashSet()) { it.id?.takeIf(String::isNotBlank) }
-    // "Name - Topic" and "NameVEVO" are YouTube's auto-generated channels of the same artist.
-    private val names = list.mapTo(HashSet()) { InnerTube.norm(it.name.replace(Regex("""vevo$|\s-\s*topic$""", RegexOption.IGNORE_CASE), "")) }
+    private val names = list.mapTo(HashSet()) { InnerTube.norm(InnerTube.withoutChannel(it.name)) }
         .apply { removeAll { it.isBlank() } }
 
     val isEmpty get() = ids.isEmpty() && names.isEmpty()

@@ -49,7 +49,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +61,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.chudmusic.R
 import app.chudmusic.data.NetKind
 import app.chudmusic.data.NetworkSourceEntity
@@ -69,6 +69,7 @@ import app.chudmusic.library.TagReader
 import app.chudmusic.net.Discovery
 import app.chudmusic.net.FoundServer
 import app.chudmusic.net.LanDiscovery
+import app.chudmusic.net.NetAddress
 import app.chudmusic.net.NetworkSources
 import app.chudmusic.net.RemoteAuthFailed
 import app.chudmusic.net.RemoteEntry
@@ -82,8 +83,6 @@ import app.chudmusic.ui.theme.Chud
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.URI
-import java.net.URLDecoder
 
 /**
  * The connection test of the form, which also drives the folder browser (state machine):
@@ -95,7 +94,8 @@ import java.net.URLDecoder
  */
 sealed interface Probe {
     data object Idle : Probe
-    data class Testing(val shown: Ok?) : Probe
+    /** Not a data class: two tests are never the same one, and the answer of the first is not that of the second. */
+    class Testing(val shown: Ok?) : Probe
     data class Ok(val message: String, val path: String, val dirs: List<RemoteEntry>) : Probe
     data class Failed(val message: String) : Probe
 
@@ -141,7 +141,7 @@ fun NetSourceScreen(id: Long) {
     var shares by remember { mutableStateOf<ShareList>(ShareList.Idle) }
     var deleting by remember { mutableStateOf(false) }
     val discovery = remember { LanDiscovery(ui.context) }
-    val found by discovery.state.collectAsState()
+    val found by discovery.state.collectAsStateWithLifecycle()
     DisposableEffect(Unit) { onDispose { discovery.stop() } }
 
     LaunchedEffect(id) {
@@ -151,37 +151,14 @@ fun NetSourceScreen(id: Long) {
         user = e.username ?: ""; domain = e.domain ?: ""; https = e.useHttps
     }
 
-    /**
-     * A full address (`\\nas\Musique\Rock`, `smb://…`, `https://…/dav/…`) fills the form. Returns false,
-     * changing nothing, when [v] is not such an address or has no server name yet.
-     */
+    /** A full address ([NetAddress]) fills the form. Returns false, changing nothing, when [v] is not one. */
     fun applyAddress(v: String): Boolean {
-        val t = v.trim()
-        return when {
-            t.startsWith("\\\\") || t.startsWith("//") -> {
-                val parts = t.trimStart('\\', '/').split('\\', '/').filter { it.isNotEmpty() }
-                if (parts.isEmpty()) return false
-                kind = NetKind.SMB; host = parts[0]; share = parts.getOrElse(1) { "" }; root = parts.drop(2).joinToString("/")
-                true
-            }
-            t.startsWith("smb://", true) -> runCatching {
-                val u = URI(t)
-                val h = u.host ?: return false
-                val parts = (u.rawPath ?: "").split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it, "UTF-8") }
-                kind = NetKind.SMB; host = h; if (u.port > 0) port = u.port.toString()
-                share = parts.getOrElse(0) { "" }; root = parts.drop(1).joinToString("/")
-                u.userInfo?.let { user = it.substringBefore(':') }
-                true
-            }.getOrDefault(false)
-            Regex("^(https?|davs?)://", RegexOption.IGNORE_CASE).containsMatchIn(t) -> runCatching {
-                val u = URI(t.replaceFirst(Regex("^davs://", RegexOption.IGNORE_CASE), "https://").replaceFirst(Regex("^dav://", RegexOption.IGNORE_CASE), "http://"))
-                val h = u.host ?: return false
-                kind = NetKind.WEBDAV; host = h; https = u.scheme.equals("https", true); if (u.port > 0) port = u.port.toString()
-                share = URLDecoder.decode(u.rawPath ?: "", "UTF-8").trim('/'); root = ""
-                true
-            }.getOrDefault(false)
-            else -> false
-        }
+        val a = NetAddress.parse(v) ?: return false
+        kind = a.kind; host = a.host; share = a.share; root = a.root
+        a.port?.let { port = it.toString() }
+        a.user?.let { user = it }
+        if (a.kind == NetKind.WEBDAV) https = a.https
+        return true
     }
 
     /** Pasting an address fills the form at once; typed by hand, it is read at test or save time. */
@@ -221,12 +198,15 @@ fun NetSourceScreen(id: Long) {
 
     /** Tests the form by listing [path]; a success also opens the folder browser there. */
     fun list(path: String) {
-        probe = Probe.Testing(probe.browse)
+        val asked = Probe.Testing(probe.browse)
+        probe = asked
         ui.scope.launch {
             val e = draft()
             val r = withContext(Dispatchers.IO) {
                 runCatching { NetworkSources.create(e, passwordFor(e)).use { fs -> fs.list(path) } }
             }
+            // Another folder, or another server, was asked for meanwhile.
+            if (probe !== asked) return@launch
             probe = r.fold(
                 onSuccess = { entries ->
                     val dirs = entries.filter { it.isDir }.sortedBy { it.name.lowercase() }
@@ -387,7 +367,7 @@ fun NetSourceScreen(id: Long) {
                 singleLine = true, modifier = Modifier.fillMaxWidth())
             // Saved at once, apart from the form: it changes no connection setting.
             if (id != 0L) {
-                val paused by g.settings.scanPaused.collectAsState(initial = emptySet())
+                val paused by g.settings.scanPaused.collectAsStateWithLifecycle(initialValue = emptySet())
                 ToggleRow(stringResource(R.string.net_pause), stringResource(R.string.net_pause_text), id in paused) { on ->
                     ui.scope.launch { g.settings.setScanPaused(id, on) }
                 }

@@ -18,7 +18,7 @@ Le lecteur de musique Chud Music, version téléphone. Il lit votre musique là 
 
 - **sur le téléphone** : MP3, FLAC, M4A/AAC, OGG/Opus, WAV ;
 - **sur le réseau local** : partages **SMB** (PC Windows, NAS, Samba) et **WebDAV** (Nextcloud…), lus à distance, sans copie ;
-  un bouton **Chercher sur le réseau** trouve les serveurs et liste leurs partages ;
+  un bouton **Chercher sur le réseau** trouve les serveurs et liste leurs partages, ou collez l'adresse (`\\nas\Musique`, `smb://…`) ;
 - **sur YouTube Music**, sans publicité et sans compte Google ;
 - **à la radio** : des milliers de radios en ligne (annuaire libre Radio Browser).
 
@@ -39,6 +39,7 @@ Les playlists s'échangent dans les deux sens avec **[Chud Music pour PC](https:
 - Albums sans blanc, fondu enchaîné, normalisation du volume (ReplayGain, R128 ou mesure) et minuterie d'endormissement.
 - Plusieurs partages à la fois, très grandes bibliothèques, lecture et analyse qui reprennent seules après une coupure.
 - Votre image sur une playlist.
+- Les fichiers déplacés sur un partage, ou renumérotés par Android sur un nouveau téléphone, gardent leur place dans les playlists et leur nombre d'écoutes.
 - Analyse en pause pour un partage réseau qui n'a pas changé.
 - YouTube Music : recherche avec suggestions, pages album et artiste, « Démarrer le mix », partage d'un lien YouTube vers l'application.
 - Radio : populaires, genres, pays, favoris, écoutées récemment.
@@ -47,6 +48,7 @@ Les playlists s'échangent dans les deux sens avec **[Chud Music pour PC](https:
 - Interface en français (anglais disponible ; prête pour d'autres langues).
 - Mises à jour depuis l'application, avec votre accord.
 - Contrôles dans la notification, sur l'écran verrouillé, au casque Bluetooth ; navigation pour Android Auto.
+- À la voix : comprend « joue … sur Chud Music », dans votre bibliothèque d'abord, sinon sur YouTube Music.
 
 ## Installation
 

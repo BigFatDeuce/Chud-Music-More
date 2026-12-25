@@ -34,7 +34,7 @@ visualizer, five skins. Playlists go from one to the other.
 |---|---|
 | **Your phone** | MP3, FLAC, M4A/AAC, OGG/Opus, WAV, read where they are |
 | **Your network** | **SMB** shares (Windows PC, NAS, Samba) and **WebDAV** (Nextcloud…), streamed, nothing copied |
-| **YouTube Music** | search, albums, artists, endless mixes; audio only, no ads, no Google account |
+| **YouTube Music** | search, albums, artists, endless mixes; whole songs, audio only, no ads, no Google account |
 | **Radio** | thousands of Internet stations from the free [Radio Browser](https://www.radio-browser.info) directory |
 
 Chud Music never modifies, moves or deletes a music file, on the phone or on a share.
@@ -42,7 +42,7 @@ Chud Music never modifies, moves or deletes a music file, on the phone or on a s
 ## Features
 
 - **Find your shares in two taps**: *Search the network* lists the PCs and NAS on your Wi-Fi and the
-  folders they share; pick one and it is in your library.
+  folders they share; pick one and it is in your library. Or paste its address (`\\nas\Music`, `smb://…`, `https://…`).
 - **Home** with what you played recently, a **Random** shelf you can redraw, your playlists and
   recent additions; each shelf can be hidden, and a track or an album can be taken off it.
 - **Hide a YouTube Music artist** you never want to hear: gone from searches, mixes and artist
@@ -63,6 +63,7 @@ Chud Music never modifies, moves or deletes a music file, on the phone or on a s
 - **Several shares at once**, huge libraries (read page by page), and playback and scans that go on by
   themselves after a lost connection.
 - **Your own picture** on a playlist.
+- **Files moved** on a share, or numbered anew by Android on a new phone, keep their place in your playlists and their play counts.
 - **Pause scanning** of a network share you know did not change.
 - **Playlists shared with [Chud Music for PC](https://github.com/BigFatDeuce/Chud-Music)**, both ways (JSON, M3U, M3U8). Tracks are found again
   on the other device even when their paths differ.
@@ -71,6 +72,7 @@ Chud Music never modifies, moves or deletes a music file, on the phone or on a s
 - Two skins, **Chud Nocturne** (dark) and **Platine** (light), or follow the system.
 - English and French, ready for more languages.
 - Lock screen, notification and Bluetooth controls; browsable from Android Auto.
+- **By voice**: answers "play … on Chud Music", from your library first, else from YouTube Music.
 - **Updates from inside the app**, only when you say so.
 
 ## Install

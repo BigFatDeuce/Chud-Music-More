@@ -43,8 +43,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -56,6 +56,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.chudmusic.R
 import app.chudmusic.playlists.SmartPlaylists
 import app.chudmusic.playlists.SmartRules
@@ -92,7 +93,7 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun CoverPicker(ui: UiController) {
-    var id by rememberSaveable { mutableStateOf(0L) }
+    var id by rememberSaveable { mutableLongStateOf(0L) }
     var name by rememberSaveable { mutableStateOf("") }
     var smart by rememberSaveable { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -113,7 +114,7 @@ fun CoverPicker(ui: UiController) {
 fun SmartRow(p: SmartPlaylists.Entry) {
     val ui = LocalUi.current
     val c = Chud.colors
-    val totals by remember(p.rules) { ui.g.smart.totals(p.rules) }.collectAsState(initial = null)
+    val totals by remember(p.rules) { ui.g.smart.totals(p.rules) }.collectAsStateWithLifecycle(initialValue = null)
     var covers by remember(p.id) { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(p.rules, totals) { if (p.cover == null) covers = withContext(Dispatchers.IO) { ui.g.smart.covers(p.rules) } }
     val menu = { ui.playlistMenu = PlaylistRef(p.id, p.name, p.cover, smart = true) }
@@ -138,10 +139,10 @@ fun SmartScreen(id: Long) {
     val ui = LocalUi.current
     val c = Chud.colors
     val g = ui.g
-    val entry by remember(id) { g.smart.flow(id) }.collectAsState(initial = null)
+    val entry by remember(id) { g.smart.flow(id) }.collectAsStateWithLifecycle(initialValue = null)
     val p = entry
-    val tracks by remember(p?.rules) { p?.let { g.smart.tracks(it.rules) } ?: kotlinx.coroutines.flow.flowOf(null) }.collectAsState(initial = null)
-    val current by g.player.state.collectAsState()
+    val tracks by remember(p?.rules) { p?.let { g.smart.tracks(it.rules) } ?: kotlinx.coroutines.flow.flowOf(null) }.collectAsStateWithLifecycle(initialValue = null)
+    val current by g.player.state.collectAsStateWithLifecycle()
     var menu by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var seen by remember { mutableStateOf(false) }
@@ -344,7 +345,7 @@ private fun Preview(rules: SmartRules) {
     val ui = LocalUi.current
     var settled by remember { mutableStateOf(rules) }
     LaunchedEffect(rules) { delay(300); settled = rules }
-    val totals by remember(settled) { ui.g.smart.totals(settled) }.collectAsState(initial = null)
+    val totals by remember(settled) { ui.g.smart.totals(settled) }.collectAsStateWithLifecycle(initialValue = null)
     Text(
         totals?.let { stringResource(R.string.smart_preview, tracksCount(it.count) + " · " + formatLong(it.durationMs)) } ?: "",
         style = MaterialTheme.typography.bodyMedium, color = Chud.colors.accent,

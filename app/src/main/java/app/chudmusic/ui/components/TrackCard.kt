@@ -23,17 +23,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.chudmusic.R
 import app.chudmusic.data.TrackHistoryRow
 import app.chudmusic.library.Library
@@ -41,6 +43,7 @@ import app.chudmusic.model.Source
 import app.chudmusic.model.Track
 import app.chudmusic.ui.LocalUi
 import app.chudmusic.ui.theme.Chud
+import app.chudmusic.youtube.InnerTube
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.URLEncoder
@@ -79,14 +82,15 @@ fun TrackCardSheet(track: Track, onDismiss: () -> Unit) {
     val ui = LocalUi.current
     val c = Chud.colors
     var history by remember(track.id) { mutableStateOf<TrackHistoryRow?>(null) }
-    var seconds by remember(track.id) { mutableStateOf(0L) }
+    var seconds by remember(track.id) { mutableLongStateOf(0L) }
     LaunchedEffect(track.id) {
         withContext(Dispatchers.IO) {
             runCatching { history = ui.g.db.stats().trackHistory(track.id); seconds = ui.g.db.stats().trackSeconds(track.id) }
         }
     }
-    val sources by ui.g.db.sources().flow().collectAsState(initial = emptyList())
-    val artist = Library.mainArtist(track.artist?.replace(Regex("""\s-\s*Topic$|VEVO$""", RegexOption.IGNORE_CASE), "") ?: track.albumArtist)
+    val sources by remember { ui.g.db.sources().flow() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val artist = Library.mainArtist(track.artist?.let(InnerTube::withoutChannel) ?: track.albumArtist)
+    val language = LocalConfiguration.current.locales[0].language
     fun open(url: String) = runCatching { ui.context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     fun date(ms: Long) = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(ms))
 
@@ -134,7 +138,7 @@ fun TrackCardSheet(track: Track, onDismiss: () -> Unit) {
                     onDismiss()
                     if (track.isYoutube) ui.goArtist(track) else ui.openYtArtist(artist)
                 }
-                ArtistLinks.of(artist, Locale.getDefault().language).forEach { l ->
+                ArtistLinks.of(artist, language).forEach { l ->
                     LinkRow(Icons.AutoMirrored.Rounded.OpenInNew, l.label) { open(l.url) }
                 }
             }

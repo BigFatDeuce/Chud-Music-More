@@ -2,8 +2,10 @@ package app.chudmusic.data
 
 import android.content.Context
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -12,12 +14,14 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.chudmusic.ui.theme.Skin
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-private val Context.store by preferencesDataStore("settings")
+// A file cut short by a flat battery is replaced by the default settings: unreadable, it would stop the app at each start.
+private val Context.store by preferencesDataStore("settings", ReplaceFileCorruptionHandler { emptyPreferences() })
 
 @Serializable
 data class EqState(
@@ -48,7 +52,6 @@ class Settings(private val context: Context) {
         val queue = stringPreferencesKey("player.queue")
         val speed = floatPreferencesKey("player.speed")
         val radioCountry = stringPreferencesKey("radio.country")
-        val lastExportDir = stringPreferencesKey("pl.exportDir")
         val scanUnfinished = stringSetPreferencesKey("scan.unfinished")
         val homeHidden = stringSetPreferencesKey("home.hidden")
         val ytHidden = stringPreferencesKey("yt.hiddenArtists")
@@ -60,7 +63,8 @@ class Settings(private val context: Context) {
         val smartSeeded = booleanPreferencesKey("smart.seeded")
     }
 
-    private fun <T> flow(read: (Preferences) -> T): Flow<T> = context.store.data.map(read)
+    /** One setting: says something only when it changes, not each time another one is written. */
+    private fun <T> flow(read: (Preferences) -> T): Flow<T> = context.store.data.map(read).distinctUntilChanged()
     private suspend fun set(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) { context.store.edit(block) }
 
     /** null = follow the system (dark → Nocturne, light → Platine). */
@@ -87,16 +91,15 @@ class Settings(private val context: Context) {
     }
 
     /** YouTube Music artists the user hid (Settings › YouTube Music lists them to restore them). */
-    val hiddenArtists: Flow<app.chudmusic.youtube.HiddenArtists> = flow { p ->
-        app.chudmusic.youtube.HiddenArtists(
-            p[K.ytHidden]?.let { runCatching { json.decodeFromString<List<app.chudmusic.youtube.HiddenArtist>>(it) }.getOrNull() } ?: emptyList(),
-        )
-    }
+    val hiddenArtists: Flow<app.chudmusic.youtube.HiddenArtists> = flow { it[K.ytHidden] }.map(::hidden)
+    private fun hidden(saved: String?) = app.chudmusic.youtube.HiddenArtists(
+        saved?.let { runCatching { json.decodeFromString<List<app.chudmusic.youtube.HiddenArtist>>(it) }.getOrNull() } ?: emptyList(),
+    )
     private suspend fun editHidden(change: (app.chudmusic.youtube.HiddenArtists) -> List<app.chudmusic.youtube.HiddenArtist>) = set {
-        val now = it[K.ytHidden]?.let { s -> runCatching { json.decodeFromString<List<app.chudmusic.youtube.HiddenArtist>>(s) }.getOrNull() } ?: emptyList()
-        it[K.ytHidden] = json.encodeToString(kotlinx.serialization.builtins.ListSerializer(app.chudmusic.youtube.HiddenArtist.serializer()), change(app.chudmusic.youtube.HiddenArtists(now)))
+        it[K.ytHidden] = json.encodeToString(kotlinx.serialization.builtins.ListSerializer(app.chudmusic.youtube.HiddenArtist.serializer()), change(hidden(it[K.ytHidden])))
     }
-    suspend fun hideArtist(a: app.chudmusic.youtube.HiddenArtist) = editHidden { it.plus(a) }
+    suspend fun hideArtist(a: app.chudmusic.youtube.HiddenArtist) = hideArtists(listOf(a))
+    suspend fun hideArtists(l: List<app.chudmusic.youtube.HiddenArtist>) = editHidden { now -> l.fold(now) { h, a -> app.chudmusic.youtube.HiddenArtists(h.plus(a)) }.list }
     suspend fun restoreArtist(a: app.chudmusic.youtube.HiddenArtist) = editHidden { it.minus(a) }
 
     /** Albums taken out of "Recently added" on Home ([app.chudmusic.library.Library.albumKey]). */

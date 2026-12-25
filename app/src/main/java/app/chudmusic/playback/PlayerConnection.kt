@@ -15,7 +15,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -94,7 +96,10 @@ class PlayerConnection(private val context: Context, private val scope: Coroutin
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
     private val _position = MutableStateFlow(0L)
-    /** Updated 4 times a second while something plays, not more (the PC learnt it the hard way, §12). */
+    /**
+     * Updated 4 times a second, not more (the PC learnt it the hard way, §12), and only while a screen
+     * collects it: with the screen off, music does not wake the app 4 times a second.
+     */
     val position: StateFlow<Long> = _position
 
     private var link: Link = Link.Disconnected
@@ -133,9 +138,11 @@ class PlayerConnection(private val context: Context, private val scope: Coroutin
             }, androidx.core.content.ContextCompat.getMainExecutor(context))
             if (waitingWatch == null) waitingWatch = scope.launch(Dispatchers.Main) { PlaybackService.waiting.collect { refresh() } }
             if (ticker == null) ticker = scope.launch(Dispatchers.Main) {
-                while (isActive) {
-                    controller?.let { if (it.isPlaying || _position.value != it.currentPosition) _position.value = it.currentPosition }
-                    delay(250)
+                _position.subscriptionCount.map { it > 0 }.distinctUntilChanged().collectLatest { shown ->
+                    while (shown) {
+                        controller?.let { _position.value = it.currentPosition }
+                        delay(250)
+                    }
                 }
             }
         }
@@ -181,17 +188,17 @@ class PlayerConnection(private val context: Context, private val scope: Coroutin
         val c = controller ?: return
         val n = c.mediaItemCount
         if (queueChanged || n != queue.size) readQueue(c)
-        val cur = c.currentMediaItem
-        val icy = cur?.let { c.mediaMetadata.title?.toString()?.takeIf { t -> t != MediaItems.track(cur)?.title } }
+        val track = MediaItems.track(c.currentMediaItem)
+        val icy = c.mediaMetadata.title?.toString()?.takeIf { it != track?.title }
         _state.value = State(
             phase = phaseOf(n, c.playbackState, c.playWhenReady, c.isPlaying, c.playerError != null, PlaybackService.waiting.value),
-            track = MediaItems.track(cur),
+            track = track,
             index = c.currentMediaItemIndex,
             queue = queue,
             queued = queued,
             shuffle = c.shuffleModeEnabled,
             repeat = c.repeatMode,
-            durationMs = c.duration.takeIf { it > 0 } ?: (MediaItems.track(cur)?.durationMs ?: 0),
+            durationMs = c.duration.takeIf { it > 0 } ?: track?.durationMs ?: 0,
             streamTitle = icy,
         )
         _position.value = c.currentPosition
@@ -279,7 +286,4 @@ class PlayerConnection(private val context: Context, private val scope: Coroutin
         if (cur > 0) c.removeMediaItems(0, cur)
     }
     fun stop() = withController { it.stop(); it.clearMediaItems() }
-
-    /** Replaces the current track's entry (e.g. its metadata got better); playback goes on. */
-    suspend fun currentPositionNow(): Long = withContext(Dispatchers.Main) { controller?.currentPosition ?: 0 }
 }

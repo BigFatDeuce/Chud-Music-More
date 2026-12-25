@@ -8,6 +8,8 @@ import app.chudmusic.stats.Stats
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -16,9 +18,8 @@ import kotlinx.coroutines.withContext
  * Counts what is really listened to (PC rules): a play counts after 30 s, or half of a short
  * track; listening time is added per day and hour (radio included, never in the history).
  */
-class ListenTracker(private val player: Player, private val stats: Stats, private val scope: CoroutineScope) {
+class ListenTracker(private val player: Player, private val stats: Stats, private val scope: CoroutineScope, private val playing: StateFlow<Boolean>) {
     private var track: Track? = null
-    private var itemKey: Any? = null
     private var listenedMs = 0L
     private var counted = false
     private var pendingSeconds = 0L
@@ -32,6 +33,8 @@ class ListenTracker(private val player: Player, private val stats: Stats, privat
             var last = System.currentTimeMillis()
             var sinceFlush = 0
             while (isActive) {
+                // Paused: asleep until the music is back, not up every second for nothing.
+                if (!playing.value) { playing.first { it }; last = System.currentTimeMillis() }
                 delay(1000)
                 val now = System.currentTimeMillis()
                 val dt = (now - last).coerceIn(0, 5000)
@@ -57,7 +60,6 @@ class ListenTracker(private val player: Player, private val stats: Stats, privat
         pendingSeconds = 0
         if (prev != null && seconds >= 1000) scope.launch(Dispatchers.IO) { stats.addListen(prev, seconds / 1000) }
         track = MediaItems.track(item)
-        itemKey = item
         listenedMs = 0
         counted = false
     }

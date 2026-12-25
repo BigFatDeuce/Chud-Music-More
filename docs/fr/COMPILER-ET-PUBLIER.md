@@ -5,11 +5,11 @@
 ## Prérequis
 
 - **JDK 21** (Temurin ou autre). Sur le PC de développement, il est déjà dans `.tools/jdk-21.0.13+9`.
-- **SDK Android** avec la plateforme 37 et les build-tools 36 (Android Studio les installe, ou
+- **SDK Android** avec la plateforme 37.2 (`platforms;android-37.2`) et les build-tools 36 (Android Studio les installe, ou
   `sdkmanager`). Son chemin va dans `local.properties` : `sdk.dir=C\:\\Users\\…\\Android\\Sdk`.
-- Gradle n'a pas besoin d'être installé : le script `gradlew` télécharge la bonne version (9.9.1).
+- Gradle n'a pas besoin d'être installé : le script `gradlew` télécharge la bonne version (9.9.4).
 
-Versions utilisées : Kotlin 2.4, Android Gradle Plugin 9.5, Compose Material 3, Media3 1.11,
+Versions utilisées : Kotlin 2.5, Android Gradle Plugin 9.5, Compose Material 3, Media3 1.11,
 NewPipe Extractor 0.27. `minSdk` 26 (Android 8.0), `targetSdk` 36.
 
 ## Compiler une version de test (debug)

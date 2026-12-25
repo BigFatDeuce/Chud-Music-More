@@ -49,10 +49,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +72,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.chudmusic.R
 import app.chudmusic.audio.Eq
 import app.chudmusic.data.EqPreset
@@ -89,6 +93,7 @@ import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import kotlin.math.log10
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 // ── Queue ───────────────────────────────────────────────────────────────────────────────────
 
@@ -98,7 +103,7 @@ private data class QItem(val key: String, val index: Int, val track: Track, val 
 fun QueuePanel() {
     val ui = LocalUi.current
     val c = Chud.colors
-    val st by ui.g.player.state.collectAsState()
+    val st by ui.g.player.state.collectAsStateWithLifecycle()
     fun keyed(): List<QItem> {
         val seen = HashMap<String, Int>()
         return st.queue.mapIndexed { i, t -> val n = seen.merge(t.id, 1, Int::plus)!!; QItem("${t.id}#$n", i, t, st.queued.getOrElse(i) { false }) }
@@ -198,7 +203,7 @@ fun LyricsPanel(t: Track, streamTitle: String?) {
     var override by remember(t.id) { mutableStateOf<Pair<String, String?>?>(null) }
     var result by remember(t.id, streamTitle) { mutableStateOf<Lyrics.Result?>(null) }
     var fixing by remember { mutableStateOf(false) }
-    var attempt by remember { mutableStateOf(0) }
+    var attempt by remember { mutableIntStateOf(0) }
     var fromFile by remember(t.id) { mutableStateOf(false) }
 
     // A radio: the lyrics of what it announces ("Artiste - Titre"), when it does.
@@ -264,8 +269,8 @@ fun LyricsPanel(t: Track, streamTitle: String?) {
 private fun SyncedLyrics(lines: List<Lyrics.Line>) {
     val ui = LocalUi.current
     val c = Chud.colors
-    val pos by ui.g.player.position.collectAsState()
-    val current = Lyrics.currentLine(lines, pos + 250)
+    val pos = ui.g.player.position.collectAsStateWithLifecycle()
+    val current by remember(lines) { derivedStateOf { Lyrics.currentLine(lines, pos.value + 250) } }
     val list = rememberLazyListState()
     LaunchedEffect(current) {
         if (current >= 0 && !list.isScrollInProgress) list.animateScrollToItem((current - 2).coerceAtLeast(0))
@@ -289,18 +294,21 @@ private fun SyncedLyrics(lines: List<Lyrics.Line>) {
 fun EqPanel() {
     val ui = LocalUi.current
     val c = Chud.colors
-    val saved by ui.g.settings.eq.collectAsState(initial = EqState())
-    val userPresets by ui.g.settings.eqUserPresets.collectAsState(initial = emptyList())
+    val saved by ui.g.settings.eq.collectAsStateWithLifecycle(initialValue = EqState())
+    val userPresets by ui.g.settings.eqUserPresets.collectAsStateWithLifecycle(initialValue = emptyList())
     val names = stringArrayResource(R.array.eq_presets)
-    // While a slider moves, the sound follows at once; the setting is written when the finger lifts.
+    // While a slider moves, the sound follows at once; the setting is written when the finger lifts,
+    // and what was heard is shown until it is read back.
     var live by remember { mutableStateOf<EqState?>(null) }
+    LaunchedEffect(saved) { if (saved == live) live = null }
     val eq = live ?: saved
     var naming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<EqPreset?>(null) }
 
     fun apply(e: EqState, persist: Boolean) {
         ui.g.equalizer.set(e.enabled, e.preampDb, e.bandsDb.toFloatArray())
-        if (persist) { live = null; ui.scope.launch { ui.g.settings.setEq(e) } } else live = e
+        live = e
+        if (persist) ui.scope.launch { ui.g.settings.setEq(e) }
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
@@ -373,27 +381,34 @@ fun EqPanel() {
 private fun BandSlider(label: String, value: Float, enabled: Boolean, onChange: (Float) -> Unit, onDone: () -> Unit) {
     val c = Chud.colors
     val range = Eq.RANGE_DB
+    // A gesture keeps the functions it was given when the slider appeared: theirs would put every
+    // other band back to where it was then.
+    val shown by rememberUpdatedState(value)
+    val change by rememberUpdatedState(onChange)
+    val done by rememberUpdatedState(onDone)
     Column(Modifier.width(30.dp).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(if (value > 0) "+%.0f".format(value) else "%.0f".format(value), style = MaterialTheme.typography.labelSmall, color = c.text2)
-        var h by remember { mutableStateOf(1f) }
-        var v by remember { mutableStateOf(value) }
-        LaunchedEffect(value) { v = value }
+        var h by remember { mutableFloatStateOf(1f) }
+        // Where the finger is, between two half decibels.
+        var v by remember { mutableFloatStateOf(value) }
         Canvas(
             Modifier.weight(1f).fillMaxWidth().padding(vertical = 6.dp)
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
                     detectVerticalDragGestures(
-                        onDragEnd = onDone,
+                        onDragStart = { v = shown },
+                        onDragEnd = { done() },
+                        onDragCancel = { done() },
                         onVerticalDrag = { ch, dy ->
                             ch.consume()
                             v = (v - dy / h * 2 * range).coerceIn(-range, range)
-                            onChange((v * 2).toInt() / 2f)
+                            change((v * 2).roundToInt() / 2f)
                         },
                     )
                 }
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
-                    detectTapGestures(onDoubleTap = { onChange(0f); onDone() })
+                    detectTapGestures(onDoubleTap = { change(0f); done() })
                 },
         ) {
             h = size.height

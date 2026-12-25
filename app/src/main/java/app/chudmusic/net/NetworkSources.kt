@@ -24,7 +24,7 @@ class NetworkSources(private val dao: SourceDao) {
 
     @Synchronized
     fun fsFor(e: NetworkSourceEntity): Pair<NetworkSourceEntity, RemoteFs> {
-        open[e.id]?.let { (old, fs) -> if (old == e) return old to fs else runCatching { fs.close() } }
+        open[e.id]?.let { (old, fs) -> if (sameConnection(old, e)) return old to fs else runCatching { fs.close() } }
         val fs = create(e, Secrets.decrypt(e.passwordEnc))
         val pair = e to fs
         if (e.id != 0L) open[e.id] = pair
@@ -42,7 +42,14 @@ class NetworkSources(private val dao: SourceDao) {
     companion object {
         fun create(e: NetworkSourceEntity, password: String?): RemoteFs = when (e.kind) {
             NetKind.SMB -> SmbFs(SmbTarget(e.host, e.port ?: 445, e.share, e.username, password, e.domain))
-            NetKind.WEBDAV -> WebDavFs(DavTarget(davBase(e), e.username, password))
+            // In an address, `#` and `?` end the path: in a folder's name, they are written otherwise.
+            NetKind.WEBDAV -> WebDavFs(DavTarget(davBase(e).replace("#", "%23").replace("?", "%3F"), e.username, password))
+        }
+
+        /** Whether [b] is reached like [a]: a new name or the date of the last scan does not close a connection in use. */
+        fun sameConnection(a: NetworkSourceEntity, b: NetworkSourceEntity): Boolean {
+            fun NetworkSourceEntity.way() = copy(name = "", rootPath = "", lastScanAt = null, lastError = null, trackCount = 0)
+            return a.way() == b.way()
         }
 
         /** A WebDAV place over plain http with a password: it crosses the network in clear (warned in Settings). */

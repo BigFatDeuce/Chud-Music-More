@@ -1,5 +1,6 @@
 package app.chudmusic.stats
 
+import androidx.room.withTransaction
 import app.chudmusic.data.ChudDatabase
 import app.chudmusic.data.CountRow
 import app.chudmusic.data.PlayHistoryEntity
@@ -33,7 +34,8 @@ class Stats(private val db: ChudDatabase) {
         val byWeekday: LongArray,
     )
 
-    suspend fun notePlay(t: Track) {
+    /** All or nothing, and one disk write (and one refresh of the screens) instead of five. */
+    suspend fun notePlay(t: Track) = db.withTransaction {
         val now = System.currentTimeMillis()
         db.tracks().insertIfAbsent(TrackEntity.from(t))
         db.stats().insertHistory(PlayHistoryEntity(trackId = t.id, playedAt = now))

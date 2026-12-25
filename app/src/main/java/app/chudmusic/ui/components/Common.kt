@@ -37,6 +37,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,7 +59,7 @@ import app.chudmusic.model.Track
 import app.chudmusic.ui.formatTime
 import app.chudmusic.ui.theme.Chud
 import app.chudmusic.ui.theme.Radii
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 
 /** A cover, or a quiet placeholder with the right symbol when there is none. */
 @Composable
@@ -67,12 +71,12 @@ fun Cover(
     placeholder: ImageVector = Icons.Rounded.MusicNote,
 ) {
     val c = Chud.colors
+    var failed by remember(url) { mutableStateOf(false) }
     Box(modifier.size(size).clip(shape).background(c.bg3), contentAlignment = Alignment.Center) {
-        if (url != null) {
-            SubcomposeAsyncImage(
+        if (url != null && !failed) {
+            AsyncImage(
                 model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
-                error = { Icon(placeholder, null, tint = c.text2, modifier = Modifier.size(size * 0.45f)) },
-                loading = { },
+                onError = { failed = true },
             )
         } else {
             Icon(placeholder, null, tint = c.text2, modifier = Modifier.size(size * 0.45f))

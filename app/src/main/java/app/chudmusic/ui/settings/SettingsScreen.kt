@@ -53,7 +53,6 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +71,7 @@ import app.chudmusic.ui.LocalUi
 import app.chudmusic.ui.home.HomeSection
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Person
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.chudmusic.ui.Routes
 import app.chudmusic.ui.components.BackBar
 import app.chudmusic.ui.components.ConfirmDialog
@@ -126,7 +126,7 @@ private fun whenText(ms: Long): String = DateFormat.getDateTimeInstance(DateForm
 @Composable
 private fun HomeGroup() {
     val ui = LocalUi.current
-    val shown by ui.g.settings.homeSections.collectAsState(initial = HomeSection.entries.toSet())
+    val shown by ui.g.settings.homeSections.collectAsStateWithLifecycle(initialValue = HomeSection.entries.toSet())
     Group(stringResource(R.string.set_home)) {
         Text(
             stringResource(R.string.set_home_text), style = MaterialTheme.typography.bodySmall, color = Chud.colors.text1,
@@ -146,13 +146,12 @@ private fun HomeGroup() {
     }
 }
 
-/** One row leading to the hidden artists' own page, so their names are not on the main settings page. */
 /** "Trouver les pochettes manquantes" (Deezer, iTunes), with where the search is. */
 @Composable
 private fun CoversRow() {
     val ui = LocalUi.current
-    val state by ui.g.onlineCovers.state.collectAsState()
-    val lib by ui.g.library.state.collectAsState()
+    val state by ui.g.onlineCovers.state.collectAsStateWithLifecycle()
+    val lib by ui.g.library.state.collectAsStateWithLifecycle()
     val missing = lib.albums.count { it.cover == null }
     val text = when (val s = state) {
         app.chudmusic.library.OnlineCovers.State.Idle -> pluralStringResource(R.plurals.set_covers_missing, missing, missing)
@@ -169,10 +168,11 @@ private fun CoversRow() {
     }
 }
 
+/** One row leading to the hidden artists' own page, so their names are not on the main settings page. */
 @Composable
 private fun HiddenArtistsRow() {
     val ui = LocalUi.current
-    val hidden by ui.g.hiddenArtists.collectAsState()
+    val hidden by ui.g.hiddenArtists.collectAsStateWithLifecycle()
     val n = hidden.list.size
     SettingRow(
         stringResource(R.string.set_hidden_artists),
@@ -187,7 +187,7 @@ private fun HiddenArtistsRow() {
 fun HiddenArtistsScreen() {
     val ui = LocalUi.current
     val c = Chud.colors
-    val hidden by ui.g.hiddenArtists.collectAsState()
+    val hidden by ui.g.hiddenArtists.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize()) {
         BackBar(stringResource(R.string.set_hidden_artists), ui::back)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
@@ -250,7 +250,7 @@ private fun PlaybackGroup() {
 private fun CrossfadeRows() {
     val ui = LocalUi.current
     val c = Chud.colors
-    val saved by ui.g.settings.crossfade.collectAsState(initial = CrossfadeSettings())
+    val saved by ui.g.settings.crossfade.collectAsStateWithLifecycle(initialValue = CrossfadeSettings())
     // While the slider moves; written when the finger lifts.
     var live by remember(saved) { mutableStateOf<Float?>(null) }
     val seconds = live?.roundToInt() ?: saved.seconds
@@ -275,7 +275,7 @@ private fun CrossfadeRows() {
 @Composable
 private fun GainRow() {
     val ui = LocalUi.current
-    val mode by ui.g.settings.gainMode.collectAsState(initial = ReplayGain.Mode.OFF)
+    val mode by ui.g.settings.gainMode.collectAsStateWithLifecycle(initialValue = ReplayGain.Mode.OFF)
     SettingRow(stringResource(R.string.set_gain), stringResource(R.string.set_gain_text))
     Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(ReplayGain.Mode.OFF to R.string.set_gain_off, ReplayGain.Mode.TRACK to R.string.set_gain_track, ReplayGain.Mode.ALBUM to R.string.set_gain_album).forEach { (m, label) ->
@@ -323,6 +323,7 @@ private fun scanError(error: String): String = when (error) {
     NetworkScanner.ERROR_AUTH -> stringResource(R.string.net_err_auth)
     NetworkScanner.ERROR_UNREACHABLE -> stringResource(R.string.net_err_unreachable)
     NetworkScanner.ERROR_FOLDER -> stringResource(R.string.net_err_folder)
+    NetworkScanner.ERROR_EMPTY -> stringResource(R.string.net_err_empty)
     else -> stringResource(R.string.net_err_other, error)
 }
 
@@ -331,16 +332,16 @@ fun SettingsScreen(importer: PlaylistImporter) {
     val ui = LocalUi.current
     val g = ui.g
     val c = Chud.colors
-    val skin by g.settings.skin.collectAsState(initial = g.initialSkin)
-    val sources by g.db.sources().flow().collectAsState(initial = emptyList())
-    val scan by g.scanner.state.collectAsState()
-    val hideSmall by g.settings.hideSmallAlbums.collectAsState(initial = false)
-    val wifiOnly by g.settings.netWifiOnly.collectAsState(initial = true)
-    val autoScan by g.settings.netAutoScan.collectAsState(initial = true)
-    val opus by g.settings.ytPreferOpus.collectAsState(initial = true)
-    val exclusions by g.db.sources().exclusionCount().collectAsState(initial = 0)
-    val excludedFolders by g.db.sources().excludedFolders().collectAsState(initial = emptyList())
-    val paused by g.settings.scanPaused.collectAsState(initial = emptySet())
+    val skin by g.settings.skin.collectAsStateWithLifecycle(initialValue = g.initialSkin)
+    val sources by remember { g.db.sources().flow() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val scan by g.scanner.state.collectAsStateWithLifecycle()
+    val hideSmall by g.settings.hideSmallAlbums.collectAsStateWithLifecycle(initialValue = false)
+    val wifiOnly by g.settings.netWifiOnly.collectAsStateWithLifecycle(initialValue = true)
+    val autoScan by g.settings.netAutoScan.collectAsStateWithLifecycle(initialValue = true)
+    val opus by g.settings.ytPreferOpus.collectAsStateWithLifecycle(initialValue = true)
+    val exclusions by remember { g.db.sources().exclusionCount() }.collectAsStateWithLifecycle(initialValue = 0)
+    val excludedFolders by remember { g.db.sources().excludedFolders() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val paused by g.settings.scanPaused.collectAsStateWithLifecycle(initialValue = emptySet())
     var restoring by remember { mutableStateOf(false) }
     val exportAll = rememberExportAll()
 
@@ -370,7 +371,7 @@ fun SettingsScreen(importer: PlaylistImporter) {
                                 else -> stringResource(R.string.net_never_scanned)
                             } + (if (s.id in paused && running == null) " · " + stringResource(R.string.net_paused) else "") + "\n" + (if (s.kind == NetKind.SMB) "SMB · \\\\${s.host}\\${s.share}" else "WebDAV · ${s.host}/${s.share.trim('/')}") +
                                 (if (app.chudmusic.net.NetworkSources.passwordInClear(s)) " · ⚠ " + stringResource(R.string.net_http_short) else ""),
-                            icon =if (s.lastError != null) Icons.Rounded.ErrorOutline else Icons.Rounded.Lan,
+                            icon = if (s.lastError != null) Icons.Rounded.ErrorOutline else Icons.Rounded.Lan,
                             onClick = { ui.navigate(Routes.NetSource(s.id)) },
                         ) { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.text2) }
                     }
@@ -468,9 +469,9 @@ private fun UpdatesGroup() {
     val ui = LocalUi.current
     val c = Chud.colors
     val up = ui.g.updater
-    val state by up.state.collectAsState()
-    val auto by ui.g.settings.updAuto.collectAsState(initial = true)
-    val last by ui.g.settings.updLastCheck.collectAsState(initial = 0L)
+    val state by up.state.collectAsStateWithLifecycle()
+    val auto by ui.g.settings.updAuto.collectAsStateWithLifecycle(initialValue = true)
+    val last by ui.g.settings.updLastCheck.collectAsStateWithLifecycle(initialValue = 0L)
     fun openReleases(url: String = up.releasesPage) = runCatching {
         ui.context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }

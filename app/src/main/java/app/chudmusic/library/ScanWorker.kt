@@ -52,7 +52,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
     private fun foregroundInfo(s: ScanState.Running?): ForegroundInfo {
         val ctx = applicationContext
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
+        if (nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL, ctx.getString(R.string.scan_channel), NotificationManager.IMPORTANCE_LOW)
                     .apply { setShowBadge(false) },

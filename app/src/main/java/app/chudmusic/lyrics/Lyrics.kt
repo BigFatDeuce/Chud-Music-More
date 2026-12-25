@@ -42,9 +42,9 @@ class Lyrics(private val dao: LyricsDao) {
 
     /** YouTube titles cleaned: "(Official Video)", "feat.", "- Topic", "Artist - Title". */
     fun clean(t: Track): Pair<String, String?> {
-        var title = t.title.replace(Regex("""\s*[(\[][^)\]]*(official|video|clip|audio|lyric|paroles|visualizer|hd|4k|remaster)[^)\]]*[)\]]""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s*[(\[]?\b(feat|ft|featuring)\b\.?\s[^)\]]*[)\]]?""", RegexOption.IGNORE_CASE), "").trim()
-        var artist = t.artist?.replace(Regex("""\s*-\s*Topic$|VEVO$""", RegexOption.IGNORE_CASE), "")?.let { app.chudmusic.library.Library.mainArtist(it) }
+        // "(Clip)" may also be the whole title: what is left of it is then not a title any more.
+        var title = t.title.replace(NOTE, "").replace(GUESTS, "").trim().ifEmpty { t.title.trim() }
+        var artist = t.artist?.let(InnerTube::withoutChannel)?.let { app.chudmusic.library.Library.mainArtist(it) }
         if (t.isYoutube || t.isRadio) {
             val parts = title.split(" - ", limit = 2)
             if (parts.size == 2 && (artist == null || t.isRadio || InnerTube.norm(parts[0]) == InnerTube.norm(artist))) { artist = parts[0].trim(); title = parts[1].trim() }
@@ -79,7 +79,7 @@ class Lyrics(private val dao: LyricsDao) {
     }
 
     private fun fromCache(c: LyricsCacheEntity, title: String, artist: String?): Result = when (c.status) {
-        "synced" -> Result.Synced(parseLrc(c.synced ?: ""))
+        "synced" -> parseLrc(c.synced.orEmpty()).let { if (it.isNotEmpty()) Result.Synced(it) else Result.Plain(c.plain ?: c.synced.orEmpty()) }
         "plain" -> Result.Plain(c.plain ?: "")
         "instrumental" -> Result.Instrumental
         else -> Result.NotFound(listOfNotNull(artist, title).joinToString(" – "))
@@ -109,12 +109,15 @@ class Lyrics(private val dao: LyricsDao) {
     }
 
     companion object {
+        private val NOTE = Regex("""\s*[(\[][^)\]]*(official|video|clip|audio|lyric|paroles|visualizer|hd|4k|remaster)[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
+        private val GUESTS = Regex("""\s*[(\[]?\b(feat|ft|featuring)\b\.?\s[^)\]]*[)\]]?""", RegexOption.IGNORE_CASE)
+        private val STAMP = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
+
         /** "[01:02.34] text" lines (several stamps per line allowed), sorted. */
         fun parseLrc(text: String): List<Line> {
-            val stamp = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
             val out = mutableListOf<Line>()
             for (raw in text.lines()) {
-                val stamps = stamp.findAll(raw).toList()
+                val stamps = STAMP.findAll(raw).toList()
                 if (stamps.isEmpty()) continue
                 val body = raw.substring(stamps.last().range.last + 1).trim()
                 for (m in stamps) {

@@ -15,14 +15,16 @@ val releaseProps = Properties().apply {
 
 android {
     namespace = "app.chudmusic"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "app.chudmusic"
         minSdk = 26
         targetSdk = 36
         // -PchudVersionName / -PchudUpdateApi only serve to test the updater against a local server.
-        versionName = (project.findProperty("chudVersionName") as String?) ?: "0.4.2"
+        versionName = (project.findProperty("chudVersionName") as String?) ?: "0.5.0"
         // Derived from the name so it always grows: 0.1.0 → 100, 1.2.3 → 10203 (Android refuses a lower one).
         versionCode = versionName!!.split('.', '-').take(3).map { it.toIntOrNull() ?: 0 }
             .let { v -> v.getOrElse(0) { 0 } * 10000 + v.getOrElse(1) { 0 } * 100 + v.getOrElse(2) { 0 } }.coerceAtLeast(1)
@@ -76,7 +78,7 @@ android {
 
     sourceSets {
         // The licence texts (root licenses/ folder) ship in the APK and are shown in Settings > Licences.
-        getByName("main") { assets.srcDir(rootProject.file("licenses")) }
+        getByName("main") { assets.directories += rootProject.file("licenses").path }
     }
 
     lint {
@@ -156,10 +158,10 @@ dependencies {
     implementation(libs.smbj.rpc)
     constraints {
         // smbj-rpc asks for versions from 2015-2020: take current ones.
-        implementation("commons-io:commons-io:2.19.0")
-        implementation("org.apache.commons:commons-lang3:3.18.0")
+        implementation("commons-io:commons-io:2.22.0")
+        implementation("org.apache.commons:commons-lang3:3.22.0")
         // GHSA-xxph-c9ww-hj94 (Java deserialization, which the app never uses): the fixed version.
-        implementation("com.google.guava:guava:33.7.2-jre")
+        implementation("com.google.guava:guava:33.8.0-jre")
     }
     implementation(libs.newpipe.extractor)
     implementation(libs.reorderable)
@@ -167,9 +169,11 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)
     // The app's SQL on a real SQLite, without a phone. Never in the app.
-    testImplementation("org.xerial:sqlite-jdbc:3.50.3.0")
+    testImplementation("org.xerial:sqlite-jdbc:3.55.0.0")
+    // Android's own XML parser, which a computer does not have: WebDAV listings are tested whole.
+    testImplementation("net.sf.kxml:kxml2:2.3.0")
     // smbj logs through SLF4J: shown in the test output.
-    testRuntimeOnly("org.slf4j:slf4j-simple:2.0.17")
+    testRuntimeOnly("org.slf4j:slf4j-simple:2.0.20")
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.uiautomator)
@@ -180,6 +184,8 @@ dependencies {
 
 // Online tests (YouTube Music, LRCLIB, Radio Browser): ./gradlew testDebugUnitTest -Pchud.online=true
 tasks.withType<Test>().configureEach {
+    // One test class per process, several at once.
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
     systemProperty("chud.online", (project.findProperty("chud.online") ?: "false").toString())
     // SMB tests against a real server: -Pchud.smb=host:port/share -Pchud.smbUser=… -Pchud.smbPassword=…
     for (name in listOf("chud.smb", "chud.smbUser", "chud.smbPassword", "chud.smbIdleMs")) systemProperty(name, (project.findProperty(name) ?: "").toString())

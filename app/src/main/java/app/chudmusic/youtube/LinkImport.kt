@@ -5,6 +5,7 @@ import app.chudmusic.playlists.Playlists
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -21,6 +22,7 @@ import kotlinx.coroutines.withContext
  *     Reading ──▶ Ready(slots: Pending)   a Spotify link ──each song looked up──▶ Found | Missing
  *     Reading ──▶ Elsewhere(target)       an album or an artist: its own page opens instead
  *     Reading ──▶ Failed(reason)          ──retry──▶ Reading
+ *     Ready(Pending left) ──▶ Failed(OFFLINE)   the network went and did not come back within a minute
  *     Ready(done) ──imported into a playlist──▶ Ready(added = n)     (once)
  */
 sealed interface LinkImport {
@@ -107,14 +109,20 @@ class LinkImports(
         val ready = state.value as? LinkImport.Ready ?: return
         // Spotify names songs only: each is looked up on YouTube Music, 4 at a time, filling the list as they come.
         val sem = Semaphore(4)
-        kotlinx.coroutines.coroutineScope {
-            ready.slots.forEachIndexed { i, slot ->
-                if (slot !is LinkImport.Slot.Pending) return@forEachIndexed
-                launch {
-                    val found = sem.withPermit { runCatching { yt.match(slot.want) }.getOrNull() }
-                    state.update { (it as? LinkImport.Ready)?.resolve(i, found) ?: it }
+        try {
+            kotlinx.coroutines.coroutineScope {
+                ready.slots.forEachIndexed { i, slot ->
+                    if (slot !is LinkImport.Slot.Pending) return@forEachIndexed
+                    launch {
+                        val found = sem.withPermit { askAgain(WAITS_MS) { yt.match(slot.want) } }
+                        state.update { (it as? LinkImport.Ready)?.resolve(i, found) ?: it }
+                    }
                 }
             }
+        } catch (e: YouTubeException) {
+            // Not "these songs do not exist": nobody could tell. The user is offered to try again.
+            state.value = failure(e)
+            return
         }
         if (into != 0L) {
             val done = state.value as? LinkImport.Ready ?: return
@@ -133,7 +141,7 @@ class LinkImports(
                 yt.playlist(link.id).let { it.copy(tracks = hidden().keep(it.tracks)) }
             } catch (e: YouTubeException) {
                 // A private or deleted playlist: the video it was shared from, if any.
-                if (link.videoId == null || e.message == "network") throw e
+                if (link.videoId == null || e.passing) throw e
                 null
             }
             when {
@@ -186,9 +194,34 @@ class LinkImports(
             },
             (e.cause as? app.chudmusic.net.HttpException)?.code?.toString(),
         )
-        e is YouTubeException && e.message == "network" -> LinkImport.Failed(LinkImport.Failure.OFFLINE)
-        e is YouTubeException && e.message == "not-found" -> LinkImport.Failed(LinkImport.Failure.NOT_FOUND)
+        e is YouTubeException && e.passing -> LinkImport.Failed(LinkImport.Failure.OFFLINE)
+        e is YouTubeException && (e.message == "not-found" || (e.cause as? app.chudmusic.net.HttpException)?.code in NO_SUCH_THING) -> LinkImport.Failed(LinkImport.Failure.NOT_FOUND)
         e is java.io.IOException -> LinkImport.Failed(LinkImport.Failure.OFFLINE)
         else -> LinkImport.Failed(LinkImport.Failure.OTHER, e.message ?: e.javaClass.simpleName)
+    }
+
+    companion object {
+        private val WAITS_MS = listOf(2_000L, 5_000L, 15_000L, 30_000L)
+        /** How YouTube answers for a page that does not exist (any more). */
+        private val NO_SUCH_THING = setOf(400, 404)
+
+        /**
+         * What [ask] finds, null when it finds nothing or its answer cannot be read. While only the
+         * network (or a busy YouTube) is at fault it is asked again after each of [waits]; then it throws.
+         */
+        internal suspend fun <T> askAgain(waits: List<Long>, ask: () -> T?): T? {
+            for (wait in waits + null) {
+                try {
+                    return ask()
+                } catch (e: YouTubeException) {
+                    if (!e.passing) return null
+                    if (wait == null) throw e
+                } catch (_: Exception) {
+                    return null
+                }
+                delay(wait)
+            }
+            return null
+        }
     }
 }

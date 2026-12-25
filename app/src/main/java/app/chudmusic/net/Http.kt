@@ -1,9 +1,12 @@
 package app.chudmusic.net
 
+import app.chudmusic.data.TooLarge
+import app.chudmusic.data.readAtMost
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -11,7 +14,7 @@ import java.util.concurrent.TimeUnit
 object Http {
     /** A desktop browser: YouTube Music and some radio servers answer differently to unknown agents. */
     const val BROWSER_UA =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"
     const val APP_UA = "ChudMusic-Android"
 
     val client: OkHttpClient by lazy {
@@ -24,11 +27,19 @@ object Http {
 
     private val JSON = "application/json; charset=utf-8".toMediaType()
 
+    /** No page or list the app reads comes near this size: a server that never stops sending is cut off. */
+    private const val MAX_TEXT = 32L * 1024 * 1024
+
+    internal fun ResponseBody.text(): String {
+        if (source().request(MAX_TEXT + 1)) throw TooLarge(MAX_TEXT)
+        return string()
+    }
+
     fun getText(url: String, headers: Map<String, String> = emptyMap()): String {
         val req = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
         client.newCall(req).execute().use { r ->
             if (!r.isSuccessful) throw HttpException(r.code, url)
-            return r.body.string()
+            return r.body.text()
         }
     }
 
@@ -37,17 +48,8 @@ object Http {
         val req = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
         client.newCall(req).execute().use { r ->
             if (!r.isSuccessful) throw HttpException(r.code, url)
-            if (r.body.contentLength() > max) throw IOException("too big")
-            val out = java.io.ByteArrayOutputStream()
-            val buf = ByteArray(16 * 1024)
-            r.body.byteStream().use { s ->
-                while (true) {
-                    val n = s.read(buf); if (n < 0) break
-                    out.write(buf, 0, n)
-                    if (out.size() > max) throw IOException("too big")
-                }
-            }
-            return out.toByteArray()
+            if (r.body.contentLength() > max) throw TooLarge(max.toLong())
+            return r.body.byteStream().readAtMost(max.toLong())
         }
     }
 
@@ -56,7 +58,7 @@ object Http {
             .apply { headers.forEach { (k, v) -> header(k, v) } }.build()
         client.newCall(req).execute().use { r ->
             if (!r.isSuccessful) throw HttpException(r.code, url)
-            return r.body.string()
+            return r.body.text()
         }
     }
 }

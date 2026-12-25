@@ -1,5 +1,6 @@
 package app.chudmusic.data
 
+import androidx.room.withTransaction
 import app.chudmusic.audio.CrossfadeSettings
 import app.chudmusic.audio.ReplayGain
 import app.chudmusic.youtube.HiddenArtist
@@ -57,7 +58,7 @@ object SettingsExchange {
     fun toJson(f: File): String = json.encodeToString(File.serializer(), f)
 
     fun parse(text: String): File {
-        val f = runCatching { json.decodeFromString(File.serializer(), text.removePrefix("﻿")) }.getOrNull()
+        val f = runCatching { json.decodeFromString(File.serializer(), text.removePrefix("\uFEFF")) }.getOrNull()
         if (f == null || f.format != FORMAT) throw NotSettings()
         return f
     }
@@ -106,8 +107,10 @@ object SettingsExchange {
         }
         f.crossfadeSec?.let { settings.setCrossfade(settings.crossfade.first().copy(seconds = it.coerceIn(0, CrossfadeSettings.MAX_SECONDS))) }
         gainMode(f)?.let { settings.setGainMode(it) }
-        f.hiddenArtists.orEmpty().filter { it.name.isNotBlank() }.forEach { settings.hideArtist(it) }
+        f.hiddenArtists.orEmpty().filter { it.name.isNotBlank() }.takeIf { it.isNotEmpty() }?.let { settings.hideArtists(it) }
         // A station already known keeps what this device knows of it (last played).
-        stations(f).forEach { s -> if (db.radio().get(s.uuid) != null) db.radio().setFavorite(s.uuid, true) else db.radio().upsert(s) }
+        db.withTransaction {
+            stations(f).forEach { s -> if (db.radio().get(s.uuid) != null) db.radio().setFavorite(s.uuid, true) else db.radio().upsert(s) }
+        }
     }
 }

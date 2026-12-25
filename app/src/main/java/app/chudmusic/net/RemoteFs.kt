@@ -8,6 +8,7 @@ data class RemoteEntry(val name: String, val path: String, val isDir: Boolean, v
 
 /** Random access to one remote file (tags, covers, playback). */
 interface RemoteFile : Closeable {
+    /** In bytes; -1 when the server does not say it. */
     val length: Long
     /** Reads up to [len] bytes at [pos]; -1 at the end. */
     fun read(pos: Long, buf: ByteArray, off: Int, len: Int): Int
@@ -19,7 +20,6 @@ interface RemoteFs : Closeable {
     fun open(path: String): RemoteFile
     /** The phone changed network, or the last answer never came: nothing open is worth keeping. */
     fun networkChanged() {}
-    fun exists(path: String): Boolean = runCatching { open(path).use { true } }.getOrDefault(false)
 }
 
 class RemoteUnreachable(message: String, cause: Throwable? = null) : IOException(message, cause)
@@ -37,14 +37,16 @@ class CachedRemoteFile(private val inner: RemoteFile, private val blockSize: Int
 
     @Synchronized
     override fun read(pos: Long, buf: ByteArray, off: Int, len: Int): Int {
-        if (pos >= length) return -1
+        // -1: the server does not say it. The file then ends where the reads do.
+        val total = length
+        if (total in 0..pos) return -1
         var done = 0
         var p = pos
-        while (done < len && p < length) {
+        while (done < len && (total < 0 || p < total)) {
             val index = p / blockSize
             val block = blocks.getOrPut(index) {
                 val start = index * blockSize
-                val size = minOf(blockSize.toLong(), length - start).toInt()
+                val size = if (total < 0) blockSize else minOf(blockSize.toLong(), total - start).toInt()
                 val b = ByteArray(size)
                 var got = 0
                 while (got < size) {

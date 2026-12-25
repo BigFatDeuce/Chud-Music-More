@@ -37,7 +37,6 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +48,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.chudmusic.R
 import app.chudmusic.library.Album
 import app.chudmusic.library.LibraryQuery
@@ -76,10 +76,10 @@ private enum class LibTab(val label: Int) { TRACKS(R.string.lib_tracks), ALBUMS(
 fun LibraryScreen() {
     val ui = LocalUi.current
     val c = Chud.colors
-    val lib by ui.g.library.state.collectAsState()
-    val sources by ui.g.db.sources().flow().collectAsState(initial = emptyList())
-    val scan by ui.g.scanner.state.collectAsState()
-    val hideSmall by ui.g.settings.hideSmallAlbums.collectAsState(initial = false)
+    val lib by ui.g.library.state.collectAsStateWithLifecycle()
+    val sources by remember { ui.g.db.sources().flow() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val scan by ui.g.scanner.state.collectAsStateWithLifecycle()
+    val hideSmall by ui.g.settings.hideSmallAlbums.collectAsStateWithLifecycle(initialValue = false)
     var tab by rememberSaveable { mutableStateOf(LibTab.TRACKS) }
     var query by rememberSaveable { mutableStateOf("") }
     /** null = everything, 0 = the phone, else a network source id. */
@@ -165,7 +165,7 @@ fun LibraryScreen() {
 @Composable
 private fun TrackList(tracks: PagedTracks) {
     val ui = LocalUi.current
-    val current by ui.g.player.state.collectAsState()
+    val current by ui.g.player.state.collectAsStateWithLifecycle()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         items(tracks.size, key = { tracks.rows[it] }) { i ->
             val page = tracks.pageOf(i)

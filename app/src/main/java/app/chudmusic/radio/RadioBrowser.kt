@@ -70,7 +70,8 @@ class RadioBrowser(private val dao: RadioDao) {
     }
 
     private fun stations(path: String): List<Station> =
-        json.decodeFromString(ListSerializer(Station.serializer()), get(path)).filter { it.lastCheckOk == 1 && (it.urlResolved ?: it.url).isNotBlank() }
+        json.decodeFromString(ListSerializer(Station.serializer()), get(path))
+            .filter { it.lastCheckOk == 1 && (it.urlResolved ?: it.url).isNotBlank() }.distinctBy { it.uuid }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
     private val common = "hidebroken=true&order=clickcount&reverse=true"
@@ -82,6 +83,7 @@ class RadioBrowser(private val dao: RadioDao) {
     }
     suspend fun tags(limit: Int = 40): List<Tag> = withContext(Dispatchers.IO) {
         json.decodeFromString(ListSerializer(Tag.serializer()), get("/json/tags?order=stationcount&reverse=true&hidebroken=true&limit=$limit"))
+            .filter { it.name.isNotBlank() }.distinctBy { it.name }
     }
 
     /** The directory counts plays to rank stations (what the API asks of clients). */

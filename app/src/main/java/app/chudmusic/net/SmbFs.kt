@@ -7,15 +7,16 @@ import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2CreateOptions
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.mssmb2.SMBApiException
-import com.hierynomus.protocol.transport.TransportException
 import com.hierynomus.security.bc.BCSecurityProvider
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.common.SMBRuntimeException
 import com.hierynomus.smbj.connection.Connection
 import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.DiskShare
 import com.hierynomus.smbj.share.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.EnumSet
 import java.util.concurrent.TimeUnit
@@ -73,9 +74,10 @@ class SmbFs(private val target: SmbTarget) : RemoteFs {
         try {
             connection = try {
                 client.connect(target.host, target.port)
-            } catch (e: IOException) {
-                link = Link.Down(System.currentTimeMillis() + DOWN_MS, e.message ?: "SMB")
-                throw e
+            } catch (e: Exception) {
+                val f = failure(e)
+                if (f is RemoteUnreachable) link = Link.Down(System.currentTimeMillis() + DOWN_MS, f.message ?: "SMB")
+                throw f
             }
             session = try {
                 connection.authenticate(authentication(target))
@@ -85,33 +87,27 @@ class SmbFs(private val target: SmbTarget) : RemoteFs {
             val disk = session.connectShare(target.share) as? DiskShare ?: throw RemoteUnreachable("not a disk share: ${target.share}")
             link = Link.Open(connection, session, disk)
             return disk
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             abandon(connection)
-            if (e is RemoteAuthFailed || e is RemoteUnreachable) throw e
-            throw RemoteUnreachable(e.message ?: "SMB", e)
-        } catch (e: SMBApiException) {
-            abandon(connection)
-            if (e.status.name.contains("LOGON") || e.status.name.contains("ACCESS_DENIED")) throw RemoteAuthFailed(e.status.name, e)
-            throw RemoteUnreachable(e.status.name, e)
+            throw failure(e)
         }
     }
 
-    private fun <T> retrying(block: (DiskShare) -> T): T = try {
-        block(share())
-    } catch (e: Exception) {
-        if (e is RemoteAuthFailed) throw e
-        if (e !is TransportException && e !is IOException && e !is SMBApiException) throw e
-        if (e is SMBApiException && e.status.name.contains("OBJECT_NAME_NOT_FOUND")) throw java.io.FileNotFoundException(e.message)
+    private fun <T> retrying(block: (DiskShare) -> T): T {
+        try {
+            return block(share())
+        } catch (e: Exception) {
+            // The server's own answer (no such file, not allowed) would be the same on a new connection,
+            // and dropping this one would cut the music and the scan that are using it.
+            val f = failure(e)
+            if (f !is RemoteUnreachable) throw f
+        }
         // The connection is suspect: drop it without a word and connect again, once.
         synchronized(this) { drop() }
-        try {
+        return try {
             block(share())
-        } catch (e2: SMBApiException) {
-            throw when {
-                e2.status.name.contains("NOT_FOUND") -> java.io.FileNotFoundException(e2.message)
-                e2.status.name.contains("ACCESS_DENIED") || e2.status.name.contains("LOGON") -> RemoteAuthFailed(e2.status.name, e2)
-                else -> RemoteUnreachable(e2.status.name, e2)
-            }
+        } catch (e: Exception) {
+            throw failure(e)
         }
     }
 
@@ -136,9 +132,6 @@ class SmbFs(private val target: SmbTarget) : RemoteFs {
         )
         SmbRemoteFile(f)
     }
-
-    /** Lists the folders at the share's root: a quick "can I get in?" check for the settings screen. */
-    fun check(): Int = list("").size
 
     /**
      * Forgets an open link whose connection is dead or suspect. A Down link stays Down (its delay
@@ -180,6 +173,21 @@ class SmbFs(private val target: SmbTarget) : RemoteFs {
         private const val DOWN_MS = 20_000L
 
         /**
+         * What smbj throws, as the app's own errors. A connection lost in the middle of a request comes
+         * as an [SMBRuntimeException]: not an IOException, it used to be neither retried nor explained.
+         */
+        internal fun failure(e: Exception): Exception = when (e) {
+            is RemoteAuthFailed, is RemoteUnreachable, is FileNotFoundException -> e
+            is SMBApiException -> when {
+                e.status.name.contains("NOT_FOUND") -> FileNotFoundException(e.message)
+                e.status.name.contains("ACCESS_DENIED") || e.status.name.contains("LOGON") -> RemoteAuthFailed(e.status.name, e)
+                else -> RemoteUnreachable(e.status.name, e)
+            }
+            is IOException, is SMBRuntimeException -> RemoteUnreachable(e.message ?: "SMB", e)
+            else -> e
+        }
+
+        /**
          * [timeoutSeconds] bounds the wait for each answer (a NAS waking its disks can take 10-15 s).
          * No socket read time-out: smbj's reader thread would take 30 s of silence for a failure and
          * close a connection that was merely idle (music paused, a track fully buffered).
@@ -203,7 +211,7 @@ private class SmbRemoteFile(private val f: File) : RemoteFile {
     override val length: Long = f.getFileInformation(FileStandardInformation::class.java).endOfFile
     override fun read(pos: Long, buf: ByteArray, off: Int, len: Int): Int {
         if (pos >= length) return -1
-        val n = f.read(buf, pos, off, len)
+        val n = try { f.read(buf, pos, off, len) } catch (e: Exception) { throw SmbFs.failure(e) }
         return if (n <= 0) -1 else n
     }
     override fun close() { runCatching { f.close() } }

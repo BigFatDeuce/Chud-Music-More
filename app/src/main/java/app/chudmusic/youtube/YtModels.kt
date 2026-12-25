@@ -1,6 +1,7 @@
 package app.chudmusic.youtube
 
 import app.chudmusic.model.Track
+import app.chudmusic.net.HttpException
 
 enum class YtSearchType { SONG, VIDEO, ALBUM, ARTIST }
 
@@ -51,4 +52,10 @@ data class YtPlaylist(val id: String, val title: String?, val tracks: List<Track
 /** The radio YouTube Music builds itself for a song ("Démarrer la radio"): RDAMVM<videoId>. */
 data class YtMix(val seed: Track?, val playlistId: String, val tracks: List<Track>)
 
-class YouTubeException(message: String, cause: Throwable? = null) : Exception(message, cause)
+class YouTubeException(message: String, cause: Throwable? = null) : Exception(message, cause) {
+    /** The network, or YouTube being busy: the same question may well be answered a little later. */
+    val passing: Boolean get() = when (val c = cause) {
+        is HttpException -> c.code == 429 || c.code >= 500
+        else -> c is java.io.IOException
+    }
+}

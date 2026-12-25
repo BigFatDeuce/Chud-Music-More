@@ -65,17 +65,24 @@ class Playlists(private val db: ChudDatabase) {
     }
 
     suspend fun remove(id: Long, entryIds: List<Long>) = db.withTransaction {
-        dao.deleteEntries(id, entryIds)
-        dao.entryIds(id).forEachIndexed { i, e -> dao.setPosition(id, e, i) }
+        // By parts: Android 11 and older refuse more than 999 values in one query.
+        entryIds.chunked(500).forEach { dao.deleteEntries(id, it) }
+        place(id, dao.places(id).map { it.id })
         dao.touch(id, System.currentTimeMillis())
     }
 
     /** Refuses anything that is not exactly a permutation: a stale screen must never lose entries. */
     suspend fun reorder(id: Long, entryIds: List<Long>) = db.withTransaction {
-        val current = dao.entryIds(id)
-        require(current.size == entryIds.size && current.toSet() == entryIds.toSet()) { "bad order" }
-        entryIds.forEachIndexed { i, e -> dao.setPosition(id, e, i) }
+        val current = dao.places(id).mapTo(HashSet()) { it.id }
+        require(current.size == entryIds.size && current == entryIds.toSet()) { "bad order" }
+        place(id, entryIds)
         dao.touch(id, System.currentTimeMillis())
+    }
+
+    /** Puts the entries in [order], writing only those that move: one track dragged is not a thousand writes. */
+    private suspend fun place(id: Long, order: List<Long>) {
+        val now = dao.places(id).associate { it.id to it.position }
+        order.forEachIndexed { i, e -> if (now[e] != i) dao.setPosition(id, e, i) }
     }
 
     suspend fun entries(id: Long): List<Entry> = dao.entries(id).map { Entry(it.entryId, it.track.toTrack()) }

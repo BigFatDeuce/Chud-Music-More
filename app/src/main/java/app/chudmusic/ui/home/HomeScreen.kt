@@ -40,7 +40,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +51,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.chudmusic.R
 import app.chudmusic.library.Library
 import app.chudmusic.library.ScanState
@@ -64,6 +64,8 @@ import app.chudmusic.ui.components.Tile
 import app.chudmusic.ui.theme.Chud
 import app.chudmusic.ui.theme.Radii
 import app.chudmusic.ui.tracksCount
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 @Composable
@@ -72,28 +74,30 @@ fun HomeScreen() {
     val g = ui.g
     val c = Chud.colors
     val context = LocalContext.current
-    val lib by g.library.state.collectAsState()
-    val scan by g.scanner.state.collectAsState()
-    val recentPlayed by remember { g.db.tracks().recentlyPlayed().map { l -> l.map { it.toTrack() } } }.collectAsState(initial = emptyList())
-    val hiddenAdded by g.settings.homeHiddenAdded.collectAsState(initial = emptySet())
-    val addedAlbums by remember { g.db.tracks().recentlyAdded(300).map { l -> Library.albumsOf(l.map { it.toTrack() }).also { g.library.lastAdded = it } } }.collectAsState(initial = g.library.lastAdded)
+    val lib by g.library.state.collectAsStateWithLifecycle()
+    val scan by g.scanner.state.collectAsStateWithLifecycle()
+    val recentPlayed by remember { g.db.tracks().recentlyPlayed().map { l -> l.map { it.toTrack() } } }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val hiddenAdded by g.settings.homeHiddenAdded.collectAsStateWithLifecycle(initialValue = emptySet())
+    val addedAlbums by remember {
+        g.db.tracks().recentlyAdded(300).map { l -> Library.albumsOf(l.map { it.toTrack() }).also { g.library.lastAdded = it } }.flowOn(Dispatchers.Default)
+    }.collectAsStateWithLifecycle(initialValue = g.library.lastAdded)
     val recentAlbums = remember(addedAlbums, hiddenAdded) { addedAlbums.filter { it.key !in hiddenAdded }.take(12) }
     var albumMenu by remember { mutableStateOf<app.chudmusic.library.Album?>(null) }
     var clearing by remember { mutableStateOf(false) }
-    val playlists by g.db.playlists().summaries().collectAsState(initial = emptyList())
-    val radios by g.radio.favorites.collectAsState(initial = emptyList())
-    val sources by g.db.sources().flow().collectAsState(initial = emptyList())
-    val access by g.audio.access.collectAsState()
-    val shown by g.settings.homeSections.collectAsState(initial = HomeSection.entries.toSet())
+    val playlists by remember { g.db.playlists().summaries() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val radios by g.radio.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
+    val sources by remember { g.db.sources().flow() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val access by g.audio.access.collectAsStateWithLifecycle()
+    val shown by g.settings.homeSections.collectAsStateWithLifecycle(initialValue = HomeSection.entries.toSet())
     val hasAudio = access == AudioAccess.GRANTED
     val askAudio = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         g.audio.onResult(ok, (context as? android.app.Activity)?.shouldShowRequestPermissionRationale(Permissions.audio) ?: true)
         if (ok) { g.scanner.watchLocal(); g.scanner.scanAll() }
     }
     // The same tracks all session long, whatever is added or removed meanwhile (like the PC app).
-    val seed by g.randomSeed.collectAsState()
+    val seed by g.randomSeed.collectAsStateWithLifecycle()
     var random by remember { mutableStateOf(g.library.lastRandom) }
-    LaunchedEffect(lib.version, seed) { random = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { g.library.random(seed, 18) } }
+    LaunchedEffect(lib.version, seed) { random = kotlinx.coroutines.withContext(Dispatchers.IO) { g.library.random(seed, 18) } }
 
     val filled = buildSet {
         if (recentPlayed.isNotEmpty()) add(HomeSection.RECENT_PLAYED)
@@ -111,7 +115,7 @@ fun HomeScreen() {
                 Text(stringResource(R.string.app_name), style = MaterialTheme.typography.displaySmall, color = c.text0, modifier = Modifier.weight(1f))
                 IconButton(onClick = { ui.navigate(Routes.Stats) }) { Icon(Icons.Rounded.Insights, stringResource(R.string.section_stats), tint = c.text1) }
                 // A dot on the gear while a new version waits in Settings › Updates.
-                val update by g.updater.state.collectAsState()
+                val update by g.updater.state.collectAsStateWithLifecycle()
                 IconButton(onClick = { ui.navigate(Routes.Settings) }) {
                     androidx.compose.material3.BadgedBox(badge = { if (update is app.chudmusic.update.Updater.State.Available) androidx.compose.material3.Badge(containerColor = c.accent) }) {
                         Icon(Icons.Rounded.Settings, stringResource(R.string.section_settings), tint = c.text1)
@@ -304,7 +308,7 @@ fun PlaylistCover(id: Long, cover: String?, updatedAt: Long, size: androidx.comp
         app.chudmusic.ui.components.Cover(cover, size = size, shape = RoundedCornerShape(Radii.m), placeholder = Icons.Rounded.LibraryMusic)
         return
     }
-    val covers by remember(id, updatedAt) { kotlinx.coroutines.flow.flow { emit(ui.g.db.playlists().covers(id)) } }.collectAsState(initial = emptyList())
+    val covers by remember(id, updatedAt) { kotlinx.coroutines.flow.flow { emit(ui.g.db.playlists().covers(id)) } }.collectAsStateWithLifecycle(initialValue = emptyList())
     Mosaic(covers, size)
 }
 

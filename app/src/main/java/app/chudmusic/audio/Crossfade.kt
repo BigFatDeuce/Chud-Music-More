@@ -8,6 +8,7 @@ import app.chudmusic.model.Source
 import app.chudmusic.model.Track
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.ShortBuffer
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -175,23 +176,26 @@ class CrossfadeMixer {
     /** The held frames become the tail of the fade; whatever is left of a fade still running is dropped. */
     fun carry() {
         tail = ShortArray(held * 2)
-        take(held) { i, v -> tail[i] = v }
+        take(held, ShortBuffer.wrap(tail))
         tailFrames = tail.size / 2
         fadePos = 0
     }
 
-    /** Mixes [n] stereo frames with the tail, puts them in the line, and gives what comes out of it to [emit]. */
-    fun push(input: FloatArray, n: Int, emit: (index: Int, value: Short) -> Unit): Int {
+    /** How many frames come out of the line when [n] go in. */
+    fun outOf(n: Int): Int = (held + n).let { all -> if (all - n / 2 <= target) minOf(n / 2, all) else all - target }
+
+    /** Mixes [n] stereo frames with the tail, puts them in the line, and writes the [outOf] frames that come out of it to [out]. */
+    fun push(input: FloatArray, n: Int, out: ShortBuffer) {
+        val frames = outOf(n)
         add(input, n)
-        val out = if (held - n / 2 <= target) minOf(n / 2, held) else held - target
-        take(out, emit)
-        return out
+        take(frames, out)
     }
 
     /** [push] without letting anything out: the last frames of a track. */
     fun add(input: FloatArray, n: Int) {
         ensure(held + n)
         val cap = line.size / 2
+        var at = if (cap == 0) 0 else (head + held) % cap
         for (i in 0 until n) {
             var l = input[i * 2]
             var r = input[i * 2 + 1]
@@ -204,26 +208,23 @@ class CrossfadeMixer {
                 r = r * gi + tail[fadePos * 2 + 1] * go
                 fadePos++
             }
-            val at = (head + held) % cap
             line[at * 2] = l.coerceIn(-32768f, 32767f).toInt().toShort()
             line[at * 2 + 1] = r.coerceIn(-32768f, 32767f).toInt().toShort()
-            held++
+            if (++at == cap) at = 0
         }
+        held += n
     }
 
-    /** Up to [max] held frames, played as they are. */
-    fun finish(max: Int, emit: (index: Int, value: Short) -> Unit): Int {
-        val n = minOf(max, held)
-        take(n, emit)
-        return n
-    }
-
-    private inline fun take(n: Int, emit: (index: Int, value: Short) -> Unit) {
+    /** The first [n] held frames, played as they are. */
+    fun take(n: Int, out: ShortBuffer) {
         val cap = line.size / 2
-        for (i in 0 until n) {
-            emit(i * 2, line[head * 2])
-            emit(i * 2 + 1, line[head * 2 + 1])
-            head = (head + 1) % cap
+        var left = n
+        while (left > 0) {
+            // The line is a ring: at most two pieces.
+            val piece = minOf(left, cap - head)
+            out.put(line, head * 2, piece * 2)
+            head = (head + piece) % cap
+            left -= piece
         }
         held -= n
     }
@@ -313,17 +314,18 @@ class CrossfadeProcessor : BaseAudioProcessor() {
 
     override fun getOutput(): ByteBuffer {
         if (draining && super.isEnded() && mixer.heldFrames > 0) {
-            write(minOf(CHUNK, mixer.heldFrames)) { b -> mixer.finish(CHUNK) { _, v -> b.putShort(v) } }
+            val n = minOf(CHUNK, mixer.heldFrames)
+            write(n) { mixer.take(n, it) }
         }
         return super.getOutput()
     }
 
     override fun isEnded(): Boolean = super.isEnded() && mixer.heldFrames == 0
 
-    private inline fun write(frames: Int, block: (ByteBuffer) -> Unit) {
+    private inline fun write(frames: Int, block: (ShortBuffer) -> Unit) {
         val b = replaceOutputBuffer(frames * 4).order(ByteOrder.nativeOrder())
-        block(b)
-        b.flip()
+        block(b.asShortBuffer())
+        b.limit(frames * 4)
     }
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
@@ -353,11 +355,7 @@ class CrossfadeProcessor : BaseAudioProcessor() {
         r.process(shorts, n / channels.coerceAtLeast(1))
         if (r.count == 0) return
         val count = r.count
-        // Room for everything held: the line gets shorter when the setting does.
-        val room = count + mixer.heldFrames
-        val b = replaceOutputBuffer(room * 4).order(ByteOrder.nativeOrder())
-        mixer.push(r.out, count) { _, v -> b.putShort(v) }
-        b.flip()
+        write(mixer.outOf(count)) { mixer.push(r.out, count, it) }
     }
 
     private companion object { const val CHUNK = 16384 }

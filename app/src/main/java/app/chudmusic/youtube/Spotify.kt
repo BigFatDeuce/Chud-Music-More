@@ -19,13 +19,12 @@ object Spotify {
     class Failure(val reason: Reason, cause: Throwable? = null) : IOException(reason.name, cause)
     enum class Reason { OFFLINE, NOT_FOUND, REFUSED, UNREADABLE }
 
-    private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
     private val NEXT_DATA = Regex("""<script id="__NEXT_DATA__" type="application/json">(.*?)</script>""", RegexOption.DOT_MATCHES_ALL)
     private val json = Json { ignoreUnknownKeys = true }
 
     fun entity(kind: MusicLink.SpotifyKind, id: String): Entity {
         val html = try {
-            Http.getText("https://open.spotify.com/embed/${kind.path}/$id", mapOf("User-Agent" to UA, "Accept-Language" to "en"))
+            Http.getText("https://open.spotify.com/embed/${kind.path}/$id", mapOf("User-Agent" to Http.BROWSER_UA, "Accept-Language" to "en"))
         } catch (e: HttpException) {
             throw Failure(if (e.code == 404) Reason.NOT_FOUND else Reason.REFUSED, e)
         } catch (e: IOException) {

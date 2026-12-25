@@ -39,7 +39,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +54,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.chudmusic.R
@@ -85,7 +85,7 @@ import kotlinx.coroutines.withContext
  * docs/STATE-MACHINES.md):
  *
  *     Idle ──search()──▶ Loading ──▶ Results | Failed
- *     Results ──more()──▶ Results(loadingMore) ──▶ Results(+ the next page)
+ *     Results ──more()──▶ Results(loadingMore) ──▶ Results(+ the next page) | Results(moreFailed) ──more()──▶ …
  *     any ──search()──▶ Loading     (the request in flight is cancelled: it can no longer write)
  *     any ──clear()──▶ Idle
  */
@@ -103,7 +103,13 @@ sealed interface YtSearch {
         /** Null when there is no further page. */
         val continuation: String?,
         val loadingMore: Boolean = false,
+        /** The next page did not come: it can still be asked again. */
+        val moreFailed: Boolean = false,
     ) : YtSearch {
+        fun asking() = copy(loadingMore = true, moreFailed = false)
+
+        fun failing() = copy(loadingMore = false, moreFailed = true)
+
         /** These results with the next [page] added (no duplicate); a page that brings nothing ends the list. */
         fun plus(page: app.chudmusic.youtube.YtSearchPage): Results {
             val seen = items.mapTo(HashSet()) { keyOf(it) }
@@ -177,7 +183,7 @@ class YtSearchVm(private val yt: InnerTube) : ViewModel() {
         val shown = search as? YtSearch.Results ?: return
         val token = shown.continuation ?: return
         if (shown.loadingMore) return
-        val waiting = shown.copy(loadingMore = true)
+        val waiting = shown.asking()
         search = waiting
         job = viewModelScope.launch {
             val page = try {
@@ -188,7 +194,7 @@ class YtSearchVm(private val yt: InnerTube) : ViewModel() {
                 null
             }
             if (search !== waiting) return@launch
-            search = if (page != null) waiting.plus(page) else waiting.copy(continuation = null, loadingMore = false)
+            search = if (page != null) waiting.plus(page) else waiting.failing()
         }
     }
 
@@ -203,9 +209,9 @@ fun YouTubeScreen() {
     val focus = LocalFocusManager.current
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     var focused by remember { mutableStateOf(false) }
-    val current by ui.g.player.state.collectAsState()
+    val current by ui.g.player.state.collectAsStateWithLifecycle()
     // A search asked from elsewhere (a song a pasted link did not find).
-    val asked by ui.g.ytQuery.collectAsState()
+    val asked by ui.g.ytQuery.collectAsStateWithLifecycle()
     LaunchedEffect(asked) { asked?.let { vm.search(it); ui.g.ytQuery.value = null } }
     /**
      * The search box's text holds a link: open it instead of searching (true when done). `find`, not
@@ -217,10 +223,10 @@ fun YouTubeScreen() {
         keyboard?.hide(); focus.clearFocus()
         return ui.openLink(text)
     }
-    val hidden by ui.g.hiddenArtists.collectAsState()
+    val hidden by ui.g.hiddenArtists.collectAsStateWithLifecycle()
     val recentAll by remember {
         ui.g.db.tracks().recentlyPlayed().map { l -> l.map { it.toTrack() }.filter { it.isYoutube } }
-    }.collectAsState(initial = emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val recentYt = remember(recentAll, hidden) { hidden.keep(recentAll).take(20) }
 
     Column(Modifier.fillMaxSize()) {
@@ -307,7 +313,7 @@ fun YouTubeScreen() {
                 }
             }
             is YtSearch.Loading -> Loading()
-            is YtSearch.Failed -> ErrorBox(stringResource(R.string.yt_error, s.message), onRetry = vm::retry)
+            is YtSearch.Failed -> ErrorBox(ytError(s.message), onRetry = vm::retry)
             is YtSearch.Results -> {
                 // Hidden artists are left out here rather than in the search state, so restoring one shows it again at once.
                 val shown = remember(s.items, hidden) { if (hidden.isEmpty) s.items else s.items.filterNot(hidden::hides) }
@@ -344,7 +350,16 @@ private fun Results(results: YtSearch.Results, shown: List<YtItem>, more: () -> 
                 androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp), color = Chud.colors.accent, strokeWidth = 2.dp)
             }
         }
+        if (results.moreFailed) item { ErrorBox(stringResource(R.string.yt_more_failed), onRetry = more) }
     }
+}
+
+/** A failure of [InnerTube] in words. */
+@Composable
+fun ytError(message: String): String = when (message) {
+    "network" -> stringResource(R.string.link_err_offline)
+    "unreadable" -> stringResource(R.string.yt_err_unreadable)
+    else -> stringResource(R.string.yt_error, message)
 }
 
 @Composable

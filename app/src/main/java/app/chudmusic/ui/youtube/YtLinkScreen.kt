@@ -24,7 +24,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -34,6 +33,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.chudmusic.R
 import app.chudmusic.ui.LocalUi
 import app.chudmusic.ui.Routes
@@ -69,9 +69,9 @@ fun YtLinkScreen(url: String, into: Long) {
         return
     }
     val flow = remember(link, into) { ui.g.links.open(link, into) }
-    val state by flow.collectAsState()
-    val target by remember(into) { ui.g.db.playlists().flow(into) }.collectAsState(initial = null)
-    val current by ui.g.player.state.collectAsState()
+    val state by flow.collectAsStateWithLifecycle()
+    val target by remember(into) { ui.g.db.playlists().flow(into) }.collectAsStateWithLifecycle(initialValue = null)
+    val current by ui.g.player.state.collectAsStateWithLifecycle()
 
     // An album or an artist has its own page: it replaces this one.
     LaunchedEffect(state) {

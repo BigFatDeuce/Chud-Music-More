@@ -34,8 +34,8 @@ import androidx.compose.material.icons.rounded.MoreVert
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.chudmusic.R
 import app.chudmusic.model.Track
 import app.chudmusic.ui.LocalUi
@@ -50,6 +51,7 @@ import app.chudmusic.ui.Routes
 import app.chudmusic.ui.components.BackBar
 import app.chudmusic.ui.components.Cover
 import app.chudmusic.ui.components.EmptyState
+import app.chudmusic.ui.components.Loading
 import app.chudmusic.ui.components.SectionTitle
 import app.chudmusic.ui.components.Tile
 import app.chudmusic.ui.components.TrackRow
@@ -107,12 +109,12 @@ fun CollectionHeader(
 @Composable
 fun AlbumScreen(key: String) {
     val ui = LocalUi.current
-    val lib by ui.g.library.state.collectAsState()
-    val current by ui.g.player.state.collectAsState()
+    val lib by ui.g.library.state.collectAsStateWithLifecycle()
+    val current by ui.g.player.state.collectAsStateWithLifecycle()
     val album = lib.albumByKey[key]
     val tracks by androidx.compose.runtime.remember(key) {
-        ui.g.db.tracks().byAlbumFlow(key).map { l -> l.map { it.toTrack() }.sortedWith(app.chudmusic.library.Library.albumOrder) }
-    }.collectAsState(initial = emptyList())
+        ui.g.db.tracks().byAlbumFlow(key).map { l -> l.map { it.toTrack() }.sortedWith(app.chudmusic.library.Library.albumOrder) }.flowOn(kotlinx.coroutines.Dispatchers.Default)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val menuState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     var menu by menuState
     Column(Modifier.fillMaxSize()) {
@@ -142,7 +144,8 @@ fun AlbumScreen(key: String) {
             }
         })
         if (album == null) {
-            EmptyState(Icons.Rounded.Album, stringResource(R.string.album_gone), null)
+            // Android brought the page back before the library was read.
+            if (!lib.loaded) Loading() else EmptyState(Icons.Rounded.Album, stringResource(R.string.album_gone), null)
             return@Column
         }
         val multiDisc = tracks.mapNotNull { it.discNo }.distinct().size > 1
@@ -173,16 +176,16 @@ fun AlbumScreen(key: String) {
 fun ArtistScreen(name: String) {
     val ui = LocalUi.current
     val c = Chud.colors
-    val lib by ui.g.library.state.collectAsState()
-    val current by ui.g.player.state.collectAsState()
+    val lib by ui.g.library.state.collectAsStateWithLifecycle()
+    val current by ui.g.player.state.collectAsStateWithLifecycle()
     val artist = lib.artistByName[name]
     val tracks by androidx.compose.runtime.remember(name) {
-        ui.g.db.tracks().byArtistFlow(name).map { l -> l.map { it.toTrack() }.sortedWith(app.chudmusic.library.Library.artistOrder) }
-    }.collectAsState(initial = emptyList())
+        ui.g.db.tracks().byArtistFlow(name).map { l -> l.map { it.toTrack() }.sortedWith(app.chudmusic.library.Library.artistOrder) }.flowOn(kotlinx.coroutines.Dispatchers.Default)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     Column(Modifier.fillMaxSize()) {
         BackBar(name, onBack = ui::back)
         if (artist == null) {
-            EmptyState(Icons.Rounded.Person, stringResource(R.string.artist_gone), null)
+            if (!lib.loaded) Loading() else EmptyState(Icons.Rounded.Person, stringResource(R.string.artist_gone), null)
             return@Column
         }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {

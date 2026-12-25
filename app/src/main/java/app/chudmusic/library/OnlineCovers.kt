@@ -6,6 +6,7 @@ import app.chudmusic.youtube.InnerTube
 import app.chudmusic.youtube.Matcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -50,7 +51,7 @@ class OnlineCovers(private val db: ChudDatabase, private val covers: CoverStore,
             var failures = 0
             var lastError = ""
             for ((i, a) in todo.withIndex()) {
-                val r = runCatching { findAndSave(a) }
+                val r = runCatching { findAndSave(a, patient = true) }
                 r.onSuccess { if (it) found++; failures = 0 }
                 r.onFailure { failures++; lastError = it.message ?: it.javaClass.simpleName }
                 if (failures >= 3) { _state.value = State.Failed(lastError); return@launch }
@@ -63,7 +64,7 @@ class OnlineCovers(private val db: ChudDatabase, private val covers: CoverStore,
     /** One album, asked for from its page: searched again even if an earlier search found nothing. */
     suspend fun findOne(a: Album): Boolean {
         covers.markWithout(covers.webKey(a.key), false)
-        return findAndSave(a)
+        return findAndSave(a, patient = false)
     }
 
     /** Takes a wrong online cover away from [a]'s tracks. */
@@ -79,11 +80,11 @@ class OnlineCovers(private val db: ChudDatabase, private val covers: CoverStore,
     fun isOnline(a: Album): Boolean = a.cover != null && a.cover == covers.existing(covers.webKey(a.key))
 
     /** True when a cover was found and given to the album's tracks; false when none was found. Throws on network errors. */
-    private suspend fun findAndSave(a: Album): Boolean {
+    private suspend fun findAndSave(a: Album, patient: Boolean): Boolean {
         val key = covers.webKey(a.key)
         val artist = a.artist ?: return false
         val uri = covers.existing(key) ?: run {
-            val pick = pick(artist, a.title, deezer(artist, a.title)) ?: pick(artist, a.title, itunes(artist, a.title))
+            val pick = pick(artist, a.title, deezer(artist, a.title, patient)) ?: pick(artist, a.title, itunes(artist, a.title, patient))
             pick?.let { covers.saveBytes(key, Http.getBytes(it.imageUrl)) }
         }
         if (uri == null) { covers.markWithout(key, true); return false }
@@ -94,14 +95,42 @@ class OnlineCovers(private val db: ChudDatabase, private val covers: CoverStore,
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
     private val headers = mapOf("User-Agent" to Http.APP_UA)
 
-    private fun deezer(artist: String, album: String): List<Candidate> =
-        parseDeezer(Http.getText("https://api.deezer.com/search/album?limit=10&q=" + enc("artist:\"${Library.mainArtist(artist) ?: artist}\" album:\"$album\""), headers))
+    private suspend fun deezer(artist: String, album: String, patient: Boolean): List<Candidate> =
+        parseDeezer(ask("https://api.deezer.com/search/album?limit=10&q=" + enc("artist:\"${Library.mainArtist(artist) ?: artist}\" album:\"$album\""), patient))
 
-    private fun itunes(artist: String, album: String): List<Candidate> =
-        parseItunes(Http.getText("https://itunes.apple.com/search?entity=album&limit=10&term=" + enc("${Library.mainArtist(artist) ?: artist} $album"), headers))
+    private suspend fun itunes(artist: String, album: String, patient: Boolean): List<Candidate> =
+        parseItunes(ask("https://itunes.apple.com/search?entity=album&limit=10&term=" + enc("${Library.mainArtist(artist) ?: artist} $album"), patient))
+
+    /**
+     * Both services count the questions (Deezer: 50 in 5 seconds, iTunes: about 20 a minute). "Too many"
+     * must not pass for "no such album", which is remembered: the same question is asked again a
+     * little later, unless the user is waiting for the answer (not [patient]).
+     */
+    private suspend fun ask(url: String, patient: Boolean): String {
+        val waits = if (patient) BUSY_MS.iterator() else longArrayOf().iterator()
+        while (true) {
+            val refused = try {
+                val text = Http.getText(url, headers)
+                if (!overQuota(text)) return text
+                java.io.IOException("Deezer: too many searches")
+            } catch (e: app.chudmusic.net.HttpException) {
+                if (e.code != 403 && e.code != 429) throw e
+                e
+            }
+            if (!waits.hasNext()) throw refused
+            delay(waits.nextLong())
+        }
+    }
 
     companion object {
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+        private val BUSY_MS = longArrayOf(6_000, 30_000, 60_000)
+
+        /** Deezer says "quota exceeded" (4) or "service busy" (700) in an ordinary answer. */
+        fun overQuota(text: String): Boolean =
+            text.contains("\"error\"") && runCatching {
+                ((json.parseToJsonElement(text) as JsonObject)["error"] as? JsonObject)?.str("code") in setOf("4", "700")
+            }.getOrDefault(false)
 
         private fun JsonObject.str(k: String) = (this[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
 

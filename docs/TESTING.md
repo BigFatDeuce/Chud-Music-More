@@ -2,13 +2,13 @@
 
 *[Version française](fr/TESTS.md)*
 
-State on 22 November 2026, version 0.4.0. Everything below was done on the **Android 16
+State on 25 December 2026, version 0.5.0. Everything below was done on the **Android 16
 emulator (API 36)**, with the debug build; what was also seen in the release build says so. The
 author's test servers were Samba and rclone (WebDAV) running in WSL.
 
 ## Checked automatically
 
-`./gradlew testDebugUnitTest`: 103 unit tests, of which 10 only run on request (6 against the
+`./gradlew testDebugUnitTest`: 154 unit tests, of which 11 only run on request (7 against the
 Internet services, 4 against an SMB server). All pass.
 
 - Playlist exchange with the PC app (JSON and M3U8, both ways, path matching).
@@ -25,6 +25,10 @@ Internet services, 4 against an SMB server). All pass.
   its first page and a Spotify album found on YouTube Music.
 - SMB against a real server: share list without hidden shares, wrong password, reading after
   40 s of silence, a connection cut by the server.
+
+`./gradlew connectedDebugAndroidTest`, with an emulator or a phone connected: 6 tests of what scans and
+playlists write in a real database (`ScanDbTest`). It is in memory: the installed app's own data is
+not touched by them, but Gradle removes the debug app at the end.
 
 ## Checked by hand on the emulator
 
@@ -96,6 +100,22 @@ Internet services, 4 against an SMB server). All pass.
   rule), a plain youtu.be link plays; a new file on a WebDAV place is read with its tags through
   the stricter range checks; a web cover downloaded again is shown by the system's media controls.
   Unit tests: ports, every part of a range answer, picture size, cache room for downloads under way.
+
+**Version 0.5.0** (25 December; debug build, French)
+- YouTube Music: songs opened from shared links; seeks past the first minute, where some songs stopped
+  in 0.4.2; a video that does not exist says so. Online tests: refused addresses replaced, the
+  second minute readable, seven removed or private videos recognised.
+- Voice requests sent by a command (not the Assistant itself): an album and a song of the library, and
+  a name found nowhere, which opens the YouTube Music search.
+- WebDAV folders and files named with `&`, `#`, `%`, `+` and accents: scanned with tags and covers, and
+  played (FLAC, MP3).
+- SMB against a real Samba 4.25 (port 1445): the four tests on request, then, in the release build in English, a share
+  added by pasting its address, tested, scanned and played.
+- Release build, installed over 0.4.2 (library, playlists and history kept): YouTube Music with seeks, two
+  equalizer bands moved one after the other, voice requests, library, settings in both languages.
+- The emulator's Wi-Fi came and went during that scan: a song stayed without its tags. Fixed, with a test.
+- Unit tests (`Fixes050Test`), one for each fault found in the review.
+- Not done again for this version: Android Auto, long playback.
 
 **Added in 0.4.0** (22 November; debug build, French, with the main screens also seen in English;
 the release build as stated at the end)

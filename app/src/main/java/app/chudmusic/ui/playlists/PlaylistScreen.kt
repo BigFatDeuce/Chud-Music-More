@@ -28,7 +28,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +37,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.chudmusic.R
 import app.chudmusic.playlists.PlaylistExchange
 import app.chudmusic.playlists.Playlists
@@ -54,6 +54,7 @@ import app.chudmusic.ui.library.CollectionHeader
 import app.chudmusic.ui.theme.Chud
 import app.chudmusic.ui.tracksCount
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -65,11 +66,11 @@ fun PlaylistScreen(id: Long) {
     val ui = LocalUi.current
     val c = Chud.colors
     val g = ui.g
-    val playlist by g.db.playlists().flow(id).collectAsState(initial = null)
+    val playlist by remember(id) { g.db.playlists().flow(id) }.collectAsStateWithLifecycle(initialValue = null)
     val entries by remember(id) {
-        g.db.playlists().entriesFlow(id).map { rows -> rows.map { Playlists.Entry(it.entryId, it.track.toTrack()) } }
-    }.collectAsState(initial = null)
-    val current by g.player.state.collectAsState()
+        g.db.playlists().entriesFlow(id).map { rows -> rows.map { Playlists.Entry(it.entryId, it.track.toTrack()) } }.flowOn(Dispatchers.Default)
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val current by g.player.state.collectAsStateWithLifecycle()
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -97,12 +98,12 @@ fun PlaylistScreen(id: Long) {
 
     val name = playlist?.name ?: ""
     val ref = PlaylistRef(id, name, playlist?.cover)
-    val tracks = order.map { it.track }
+    val tracks = remember(order) { order.map { it.track } }
     // While searching, only the matching entries are listed and dragging is off (moving inside a
     // part of the list would mean nothing).
     val filtering = searching && query.isNotBlank()
-    val shown = if (filtering) order.filter { PlaylistTools.matches(it.track, query) } else order
-    val shownTracks = shown.map { it.track }
+    val shown = remember(order, filtering, query) { if (filtering) order.filter { PlaylistTools.matches(it.track, query) } else order }
+    val shownTracks = remember(shown) { shown.map { it.track } }
 
     /** Writes [newOrder]; the snackbar offers to go back to the order before. */
     fun applyOrder(newOrder: List<Playlists.Entry>, message: String) {

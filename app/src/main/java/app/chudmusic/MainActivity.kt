@@ -1,7 +1,9 @@
 package app.chudmusic
 
+import android.app.SearchManager
 import android.content.Intent
 import android.os.Bundle
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -9,8 +11,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.graphics.toArgb
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import app.chudmusic.ui.ChudRoot
 import app.chudmusic.ui.Incoming
@@ -35,9 +37,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val g = graph
+        // Both take a moment, and the first screen shows them: started before it is drawn.
         g.player.connect()
+        g.scope.launch { g.library.now() }
         setContent {
-            val skin by g.settings.skin.collectAsState(initial = g.initialSkin)
+            val skin by g.settings.skin.collectAsStateWithLifecycle(initialValue = g.initialSkin)
             val dark = when (skin) { Skin.NOCTURNE -> true; Skin.PLATINE -> false; null -> androidx.compose.foundation.isSystemInDarkTheme() }
             LaunchedEffect(dark) {
                 val bar = if (dark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -77,11 +81,12 @@ class MainActivity : ComponentActivity() {
         handle(intent)
     }
 
-    /** A playlist file opened from another app, or a YouTube link shared to Chud Music. */
+    /** A playlist file opened from another app, a link shared to Chud Music, or music asked for by voice. */
     private fun handle(intent: Intent?) {
         when (intent?.action) {
             Intent.ACTION_VIEW -> intent.data?.let { Incoming.send(Incoming.Item.PlaylistFile(it)) }
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.let { Incoming.send(Incoming.Item.SharedText(it)) }
+            MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH -> Incoming.send(Incoming.Item.PlaySearch(intent.getStringExtra(SearchManager.QUERY).orEmpty()))
         }
     }
 }

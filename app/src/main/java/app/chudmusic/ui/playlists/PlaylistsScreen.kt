@@ -32,7 +32,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +43,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.chudmusic.R
 import app.chudmusic.playlists.PlaylistExchange
 import app.chudmusic.playlists.SmartRules
@@ -143,12 +143,12 @@ fun rememberExportAll(): () -> Unit {
 fun PlaylistsScreen(importer: PlaylistImporter) {
     val ui = LocalUi.current
     val c = Chud.colors
-    val playlists by ui.g.db.playlists().summaries().collectAsState(initial = null)
+    val playlists by remember { ui.g.db.playlists().summaries() }.collectAsStateWithLifecycle(initialValue = null)
     var creating by remember { mutableStateOf(false) }
     var wiping by remember { mutableStateOf<WipeStep?>(null) }
     val exportAll = rememberExportAll()
     var smartTab by rememberSaveable { mutableStateOf(false) }
-    val smart by ui.g.smart.list.collectAsState(initial = null)
+    val smart by ui.g.smart.list.collectAsStateWithLifecycle(initialValue = null)
 
     Scaffold(
         containerColor = c.bg0,

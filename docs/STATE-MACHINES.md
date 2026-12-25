@@ -36,12 +36,15 @@ ceremony.
 |---|---|---|---|
 | Player phase | `DISCONNECTED` `EMPTY` `LOADING` `WAITING` `PLAYING` `PAUSED` `ENDED` `FAILED` | `PlayerConnection.Phase`, `PlayerConnection.phaseOf()` | `playerPhaseIsExactlyOneOfThem` |
 | Link to the playback service | `Disconnected` → `Connecting` → `Connected` | `PlayerConnection.Link` (private), `connect()` | on the emulator |
-| Playback error | `RETRY_SAME` `WAIT_NETWORK` `RETRY_LATER` `SKIP_NEXT` `STOP` `STOP_ALL` | `PlaybackService.ErrorAction`, `ErrorPolicy.decide()` | `aBadTrackIsSkippedButNeverInALoop`, `anExpiredYoutubeAddressIsRetriedOncePerTrack` |
-| Library scan | `Idle(lastError)` `Running(places: id, name, done, total)` | `ScanState` in `library/Scanner.kt` | `scanStateSaysWhatIsRead` |
+| Playback error | `RETRY_SAME` `WAIT_NETWORK` `RETRY_LATER` `SKIP_NEXT` `STOP` `STOP_ALL` | `PlaybackService.ErrorAction`, `ErrorPolicy.decide()` | `aBadTrackIsSkippedButNeverInALoop`, `anExpiredYoutubeAddressIsRetriedOncePerTrack`; `Fixes050Test`: `aRemovedVideoIsNotALostConnection` |
+| Who asks YouTube for a song | no visitor, or one that gets whole songs | `YouTubeStreams.visitor` (private), `refused()`, called by `ChudDataSource` | `YouTubeOnlineTest`: `audioStream` |
+| Library scan | `Idle(lastError)` `Running(places: id, name, done, total)` | `ScanState` in `library/Scanner.kt` | `scanStateSaysWhatIsRead`; `ScanDbTest` (phone or emulator) |
+| Library as shown | read again after a change, only while a screen collects it | `Library.state`, `Library.now()` in `library/Library.kt` | on the emulator |
+| Songs whose number changed | the same file under another number, or another file under the same one | `Moved.pairs()`, `Moved.numberReused()` in `library/Moved.kt` | `Fixes050Test`: `aNumberTakenByAnotherSongIsNoticed` |
 | Scan stopped halfway | written by batches; asked-for network scans remembered until they end | `BatchWriter`, `Scanner.mustScan()`, `LocalScanner.isUpToDate()`, `Settings.scanUnfinished` | `LinksTest`: `networkScanRules`, `batchWriterKeepsEverythingInOrderOfBatches`, `phoneTrackUpToDate` |
 | Background scan queue | requests waiting, one running (WorkManager unique work `library-scan`) | `ScanRequest.mustQueue()`, `Scanner.request()`, `ScanWorker` | `LinksTest`: `scanRequestsQueueWithoutPilingUp`; on the emulator |
-| Pasted or shared link | `Reading` `Ready(slots: Pending/Found/Missing, added)` `Elsewhere(target)` `Failed(reason)` | `LinkImport` in `youtube/LinkImport.kt`, `Ready.resolve()`, run by `LinkImports` | `LinksTest`: `linkImportSettlesEachSlotOnce` |
-| YouTube Music search | `Idle` `Loading` `Results(loadingMore)` `Failed` | `YtSearch` in `ui/youtube/YouTubeScreen.kt`, `Results.plus()` | `searchResultsGrowPageByPageWithoutDuplicates` |
+| Pasted or shared link | `Reading` `Ready(slots: Pending/Found/Missing, added)` `Elsewhere(target)` `Failed(reason)` | `LinkImport` in `youtube/LinkImport.kt`, `Ready.resolve()`, run by `LinkImports` | `LinksTest`: `linkImportSettlesEachSlotOnce`; `Fixes050Test`: `aSongIsNotMissingBecauseTheNetworkIs` |
+| YouTube Music search | `Idle` `Loading` `Results(loadingMore, moreFailed)` `Failed` | `YtSearch` in `ui/youtube/YouTubeScreen.kt`, `Results.asking()`, `plus()`, `failing()` | `searchResultsGrowPageByPageWithoutDuplicates`; `Fixes050Test`: `aFailedNextPageCanBeAskedAgain` |
 | Page load (album, artist, mix, radio list) | `Loading` `Ok(value)` `Err(message)` | `Load` and `Loader` in `ui/components/Loader.kt` | on the emulator |
 | App update | `Idle` `Checking` `UpToDate` `Available` `Downloading` `Installing` `NeedsPermission` `Failed` | `Updater.State` in `update/Updater.kt` | `SmallLogicTest` (version order), on the emulator |
 | SMB connection | `Closed` `Open` `Down(until)` | `SmbFs.Link` (private) in `net/SmbFs.kt` | `SmbServerTest` (needs a server) |
@@ -57,7 +60,7 @@ ceremony.
 | Sleep timer | `Off` `At(time)` `EndOfTrack` `EndOfAlbum` | `SleepTimer.State`, `SleepTimer.stopsAfter()`, obeyed by `PlaybackService` | `AudioTest` |
 | Queue kept for the next start | list and place, two files | `QueueStore`, `QueueStore.join()` | `Features040Test` |
 | Queue as shown | places at once, whole tracks once decoded | `PlayerConnection.readQueue()`, `fullQueue()` | on the emulator |
-| Things handed over by other apps | `PlaylistFile` `SharedText` | `Incoming.Item` in `ui/Incoming.kt` | `SmallLogicTest` (link parsing) |
+| Things handed over by other apps | `PlaylistFile` `SharedText` `PlaySearch` | `Incoming.Item` in `ui/Incoming.kt` | `SmallLogicTest` (link parsing) |
 
 All tests: `./gradlew testDebugUnitTest` (`StateMachinesTest` unless another class is named).
 
@@ -97,7 +100,25 @@ PLAYING ──error──▶ RETRY_SAME   an expired YouTube address, once per t
                  ▶ STOP         one message (a radio, or nothing after)
                  ▶ STOP_ALL     every track of the queue failed in a row: one message, stop
 any ──a track really plays──▶ the count of consecutive failures goes back to 0
+any ──next / previous pressed after an error──▶ the track chosen is loaded: ExoPlayer alone would stay silent
 ```
+
+A removed, private or blocked video (`YouTubeStreams.isGone()`) is not a lost connection: it is
+skipped at once, and the message says so. `SKIP_NEXT` does nothing if the user chose something else
+during the 0.9 s.
+
+### Who asks YouTube for a song
+
+```
+(none) ──a song is opened──▶ a visitor ──whole song──▶ the same one for the next songs
+a visitor ──403──▶ (none) ──▶ another visitor, up to 6 for one song
+```
+
+YouTube gives an anonymous visitor a name, and lets some of them (one in three at the end of 2026) have
+only the first minute of most songs. `ChudDataSource` asks for the whole song at once (`Range: bytes=0-`),
+so the refusal comes before the first note and the listener hears nothing of it. An address keeps the
+visitor it was given to: a refusal that arrives late, for the next song being loaded, does not throw
+away the visitor that replaced it. The visitor is kept in memory only.
 
 ### Library scan
 
@@ -108,6 +129,10 @@ Idle ──scanNetwork()──▶ Running(every place, side by side) ──▶ �
 
 One scan at a time (a mutex): a second request waits, it never interleaves. A scan that is
 cancelled or throws still ends in `Idle`.
+
+A place that answers but lists nothing (a disk not mounted, a share renamed) ends in
+`Idle(lastError)` with its tracks kept: an empty folder is only believed when there was nothing
+before.
 
 Scans run in the background: `Scanner.request()` queues a `ScanRequest` as WorkManager work
 (`ScanWorker`), one after the other. The worker runs as a foreground job with a progress
@@ -137,11 +162,15 @@ Ready(done) ──imported into a playlist──▶ Ready(added = n)     (once)
 `LinkImports` runs them in the app's scope: leaving the screen does not stop one, and opening the
 same link again shows it as it stands. A slot is settled once (`resolve` ignores a second answer).
 
+The network lost in the middle does not make songs `Missing`: the same song is asked again after 2,
+5, 15 and 30 s (`LinkImports.askAgain()`), then the whole link becomes `Failed(OFFLINE)`.
+
 ### YouTube Music search
 
 ```
 Idle ──search()──▶ Loading ──▶ Results | Failed
 Results ──more()──▶ Results(loadingMore) ──▶ Results(+ next page, or continuation = null)
+                                         ──error──▶ Results(moreFailed)  the list stays, the page can be asked again
 any ──search()──▶ Loading      the request in flight is cancelled
 any ──clear()──▶ Idle
 ```
@@ -164,6 +193,7 @@ Closed ──share()──▶ Open                  connect, sign in, open the s
 Closed ──share()──▶ Down(20 s)            the server does not answer
 Down ──share() before `until`──▶ Down     fails at once, no network attempt
 Open ──connection dead or suspect──▶ Closed    dropped without a goodbye; the next share() reconnects
+Open ──a file refused or missing──▶ Open  the connection is fine: only the caller is told
 ```
 
 Two rules learnt the hard way (0.2.0): no socket read time-out (it killed connections that were
@@ -181,7 +211,8 @@ ShareList: Idle ──list──▶ Loading(host) ──▶ Listed(shares) | Nee
 Probe:     Idle ──test / open a folder──▶ Testing(shown) ──▶ Ok(path, folders) | Failed(message)
 ```
 
-An answer for a server the form has moved away from is dropped.
+An answer for a server the form has moved away from is dropped, by the list of shares and by the
+test alike (`Testing` is compared by identity: two tests of the same address are two questions).
 
 ### Access to the phone's music
 
@@ -207,3 +238,4 @@ and observe it.
 | `Updater.State` only in memory | a found update was forgotten at restart ("up to date" for a day) | `Available` is persisted |
 | reason of a skipped track as `"missing"`, `"network"`… | a typo would compile | `SkipReason` |
 | SMB `connection`, `session`, `disk`, `downUntil` as four fields | a dead idle connection cost about a minute of silence | `SmbFs.Link`, dropped at once |
+| a new YouTube visitor for each song | one song in three stopped after its first minute, one in nine was skipped | the visitor that gets whole songs is kept |

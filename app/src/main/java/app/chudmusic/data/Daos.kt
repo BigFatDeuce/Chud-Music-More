@@ -110,6 +110,88 @@ interface TrackDao {
     @Query("UPDATE tracks SET coverUri = :cover WHERE id IN (:ids)")
     suspend fun setCover(ids: List<String>, cover: String?)
 
+    // ── A file whose id changed (see app.chudmusic.library.Moved) ─────────────────────────────
+
+    @Query("UPDATE playlist_items SET trackId = :to WHERE trackId = :from")
+    suspend fun movePlaylists(from: String, to: String)
+
+    @Query("UPDATE play_history SET trackId = :to WHERE trackId = :from")
+    suspend fun moveHistory(from: String, to: String)
+
+    @Query("UPDATE OR REPLACE recent_plays SET trackId = :to WHERE trackId = :from")
+    suspend fun moveRecent(from: String, to: String)
+
+    @Query("UPDATE OR REPLACE listen_log SET trackId = :to WHERE trackId = :from")
+    suspend fun moveListens(from: String, to: String)
+
+    @Query("UPDATE OR REPLACE loudness SET trackId = :to WHERE trackId = :from")
+    suspend fun moveLoudness(from: String, to: String)
+
+    @Query(
+        """UPDATE tracks SET addedAt = (SELECT MIN(addedAt) FROM tracks WHERE id IN (:from, :to)),
+           playCount = (SELECT SUM(playCount) FROM tracks WHERE id IN (:from, :to)),
+           lastPlayedAt = (SELECT MAX(lastPlayedAt) FROM tracks WHERE id IN (:from, :to)) WHERE id = :to""",
+    )
+    suspend fun keepDates(from: String, to: String)
+
+    @Query("DELETE FROM tracks WHERE id = :id")
+    suspend fun delete(id: String)
+
+    /** The playlists hold it through a foreign key that follows it. */
+    @Query("UPDATE tracks SET id = :to, available = 0, inLibrary = 0 WHERE id = :from")
+    suspend fun renameMissing(from: String, to: String)
+
+    /** Each old id gives way to its new one, whose row exists: playlists, history, dates and play counts go with it. */
+    @Transaction
+    suspend fun follow(ids: Map<String, String>) {
+        for ((from, to) in ids) {
+            movePlaylists(from, to)
+            moveHistory(from, to)
+            moveRecent(from, to)
+            moveListens(from, to)
+            moveLoudness(from, to)
+            keepDates(from, to)
+            delete(from)
+        }
+    }
+
+    /** The number of the track [id] is wanted by another file: the track stays under the name [aside], missing, until its own file is seen. */
+    @Transaction
+    suspend fun setAside(id: String, aside: String) {
+        renameMissing(id, aside)
+        moveHistory(id, aside)
+        moveRecent(id, aside)
+        moveListens(id, aside)
+        moveLoudness(id, aside)
+    }
+
+    // ── A database brought back by Android's backup, which holds no cover ─────────────────────
+
+    @Query("SELECT COUNT(*) FROM tracks WHERE coverUri LIKE 'file://%'")
+    suspend fun ownCovers(): Int
+
+    /** Without its date, a file is read again by the next scan, and its cover with it. */
+    @Query("UPDATE tracks SET coverUri = NULL, mtime = NULL WHERE coverUri LIKE 'file://%'")
+    suspend fun forgetCovers()
+
+    @Query("UPDATE playlists SET cover = NULL WHERE cover LIKE 'file://%'")
+    suspend fun forgetPlaylistCovers()
+
+    @Query("UPDATE smart_playlists SET cover = NULL WHERE cover LIKE 'file://%'")
+    suspend fun forgetSmartCovers()
+
+    /** Exclusions name the phone's files by numbers that are those of other files on another phone. */
+    @Query("DELETE FROM library_exclusions WHERE trackId LIKE 'local:%'")
+    suspend fun forgetLocalExclusions()
+
+    @Transaction
+    suspend fun onAnotherPhone() {
+        forgetCovers()
+        forgetPlaylistCovers()
+        forgetSmartCovers()
+        forgetLocalExclusions()
+    }
+
     /** Rows nothing refers to any more (not in the library, no playlist, no history). */
     @Query("DELETE FROM tracks WHERE inLibrary = 0 AND id NOT IN (SELECT trackId FROM playlist_items) AND id NOT IN (SELECT trackId FROM play_history)")
     suspend fun purgeOrphans()
@@ -119,7 +201,6 @@ interface TrackDao {
 
     @Query("SELECT t.* FROM recent_plays r JOIN tracks t ON t.id = r.trackId ORDER BY r.playedAt DESC")
     fun recentlyPlayed(): Flow<List<TrackEntity>>
-
 
     @Query("SELECT * FROM tracks WHERE inLibrary = 1 ORDER BY addedAt DESC LIMIT :n")
     fun recentlyAdded(n: Int): Flow<List<TrackEntity>>
@@ -150,6 +231,8 @@ data class KnownFile(
     val playCount: Int,
     val durationMs: Long?,
 )
+
+data class EntryPlace(val id: Long, val position: Int)
 
 data class PlaylistTrackRow(
     val entryId: Long,
@@ -232,8 +315,8 @@ interface PlaylistDao {
     @Query("DELETE FROM playlist_items WHERE id IN (:entryIds) AND playlistId = :id")
     suspend fun deleteEntries(id: Long, entryIds: List<Long>)
 
-    @Query("SELECT id FROM playlist_items WHERE playlistId = :id ORDER BY position")
-    suspend fun entryIds(id: Long): List<Long>
+    @Query("SELECT id, position FROM playlist_items WHERE playlistId = :id ORDER BY position")
+    suspend fun places(id: Long): List<EntryPlace>
 
     @Query("UPDATE playlist_items SET position = :pos WHERE id = :entryId AND playlistId = :id")
     suspend fun setPosition(id: Long, entryId: Long, pos: Int)
@@ -241,12 +324,6 @@ interface PlaylistDao {
     @Query("UPDATE playlist_items SET trackId = :trackId WHERE id = :entryId AND playlistId = :id")
     suspend fun setTrack(id: Long, entryId: Long, trackId: String)
 
-    /** A file moved or renamed: every playlist that held it follows it. */
-    @Query("UPDATE playlist_items SET trackId = :to WHERE trackId = :from")
-    suspend fun relink(from: String, to: String)
-
-    @Query("SELECT COUNT(*) FROM playlist_items WHERE trackId = :trackId")
-    suspend fun usage(trackId: String): Int
 }
 
 @Dao
@@ -453,13 +530,6 @@ interface LyricsDao {
     suspend fun get(key: String): LyricsCacheEntity?
 
     @Upsert suspend fun put(e: LyricsCacheEntity)
-}
-
-/** Groups the multi-step writes the DAOs cannot express alone. */
-@Dao
-abstract class TxDao {
-    @Transaction
-    open suspend fun run(block: suspend () -> Unit) = block()
 }
 
 /** A number of tracks and how long they last together. */

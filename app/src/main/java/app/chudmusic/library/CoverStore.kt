@@ -13,10 +13,14 @@ import java.security.MessageDigest
  */
 class CoverStore(context: Context) {
     val dir = File(context.filesDir, "covers").apply { mkdirs() }
+    private val cacheDir = context.cacheDir
 
     fun keyFor(vararg parts: String?): String =
         MessageDigest.getInstance("SHA-1").digest(parts.joinToString("\u0000") { it ?: "" }.toByteArray())
             .joinToString("") { "%02x".format(it) }.take(24)
+
+    /** No cover at all: a new installation, or a database restored from another phone. */
+    fun isEmpty(): Boolean = dir.list().isNullOrEmpty()
 
     fun existing(key: String): String? = File(dir, "$key.jpg").takeIf { it.exists() }?.let { "file://${it.absolutePath}" }
 
@@ -50,12 +54,16 @@ class CoverStore(context: Context) {
             Bitmap.createScaledBitmap(bmp, (bmp.width * s).toInt().coerceAtLeast(1), (bmp.height * s).toInt().coerceAtLeast(1), true)
         } else bmp
         val f = File(dir, "$key.jpg")
-        val tmp = File(dir, "$key.tmp")
-        return runCatching {
-            tmp.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 88, it) }
-            tmp.renameTo(f)
-            "file://${f.absolutePath}"
-        }.getOrNull()
+        // A temporary file of its own: two tracks of an album may bring the same cover at the same time.
+        val tmp = runCatching { File.createTempFile("cover", null, cacheDir) }.getOrNull() ?: return null
+        return try {
+            val saved = tmp.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 88, it) } && tmp.renameTo(f)
+            if (saved) "file://${f.absolutePath}" else null
+        } catch (_: java.io.IOException) {
+            null // no room left
+        } finally {
+            tmp.delete()
+        }
     }
 
     /**

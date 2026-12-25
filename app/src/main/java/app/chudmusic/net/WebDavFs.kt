@@ -1,14 +1,17 @@
 package app.chudmusic.net
 
+import app.chudmusic.data.readAtMost
+import app.chudmusic.youtube.WebUrl
 import okhttp3.Credentials
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserException
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.net.URLDecoder
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -24,7 +27,8 @@ data class DavTarget(val baseUrl: String, val user: String? = null, val password
 
 class WebDavFs(private val target: DavTarget) : RemoteFs {
     private val client = Http.client
-    private val basePath = java.net.URI(target.baseUrl.trimEnd('/') + "/").rawPath
+    // OkHttp reads the address like a browser: a folder with a space or an accent is fine (java.net.URI refuses it).
+    private val basePath = (target.baseUrl.trimEnd('/') + "/").toHttpUrl().encodedPath
 
     private fun req(url: String) = Request.Builder().url(url).header("User-Agent", Http.APP_UA).apply {
         target.authHeader?.let { header("Authorization", it) }
@@ -42,17 +46,31 @@ class WebDavFs(private val target: DavTarget) : RemoteFs {
             if (r.code == 401 || r.code == 403) throw RemoteAuthFailed("HTTP ${r.code}")
             if (r.code == 404) throw FileNotFoundException(dir)
             if (r.code !in 200..299) throw RemoteUnreachable("HTTP ${r.code}")
-            return parse(r.body.string()).filter { it.path.trim('/') != dir.trim('/') }
+            // The folder itself is always in its own listing. Without it, this is another page (a public
+            // Wi-Fi's sign-in, a router's), not an empty folder: the tracks of the place must not leave.
+            val entries = try {
+                parse(r.body.byteStream().readAtMost(MAX_LISTING), r.body.contentType()?.charset()?.name())
+            } catch (e: XmlPullParserException) {
+                throw RemoteUnreachable("not a WebDAV answer", e)
+            } ?: throw RemoteUnreachable("not a WebDAV answer")
+            return entries.filter { it.path.trim('/') != dir.trim('/') }
         }
     }
 
     private val dateFormat = ThreadLocal.withInitial { SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US) }
 
-    private fun parse(xml: String): List<RemoteEntry> {
+    /**
+     * What a PROPFIND answer lists; null when it lists nothing, not even the folder asked for.
+     * [charset]: the one the server names; without it, the parser finds it in the document.
+     */
+    private fun parse(xml: ByteArray, charset: String?): List<RemoteEntry>? {
         val p = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }.newPullParser()
-        p.setInput(xml.reader())
+        p.setInput(xml.inputStream(), charset)
         val out = mutableListOf<RemoteEntry>()
         var href: String? = null
+        // A response may name other addresses after its own (a redirection, the owner of a lock).
+        var hrefRead = false
+        var answers = 0
         var isDir = false
         var size = 0L
         var mtime = 0L
@@ -62,27 +80,27 @@ class WebDavFs(private val target: DavTarget) : RemoteFs {
                 XmlPullParser.START_TAG -> {
                     tag = p.name
                     when (p.name) {
-                        "response" -> { href = null; isDir = false; size = 0; mtime = 0 }
+                        "response" -> { href = null; hrefRead = false; isDir = false; size = 0; mtime = 0 }
                         "collection" -> isDir = true
                     }
                 }
                 XmlPullParser.TEXT -> when (tag) {
-                    "href" -> href = (href ?: "") + p.text.trim()
+                    "href" -> if (!hrefRead) href = (href ?: "") + p.text.trim()
                     "getcontentlength" -> size = p.text.trim().toLongOrNull() ?: 0
                     "getlastmodified" -> mtime = runCatching { dateFormat.get()!!.parse(p.text.trim())!!.time }.getOrDefault(0)
                 }
                 XmlPullParser.END_TAG -> {
+                    if (p.name == "href") hrefRead = true
                     if (p.name == "response" && href != null) {
-                        val h: String = href
-                        val raw = h.substringAfter("://").let { if (h.contains("://")) "/" + it.substringAfter('/') else h }
-                        val rel = URLDecoder.decode(raw.removePrefix(basePath).removePrefix(basePath.trimEnd('/')), "UTF-8").trim('/')
+                        answers++
+                        val rel = relativePath(href, basePath)
                         if (rel.isNotEmpty()) out += RemoteEntry(rel.substringAfterLast('/'), rel, isDir, size, mtime)
                     }
                     tag = ""
                 }
             }
         }
-        return out
+        return out.takeIf { answers > 0 }
     }
 
     override fun open(path: String): RemoteFile = DavRemoteFile(path)
@@ -93,7 +111,8 @@ class WebDavFs(private val target: DavTarget) : RemoteFs {
 
     private inner class DavRemoteFile(private val path: String) : RemoteFile {
         override val length: Long by lazy {
-            client.newCall(req(target.url(path)).head().build()).execute().use { r ->
+            // Left alone, OkHttp accepts a compressed answer, whose length is not the file's.
+            client.newCall(req(target.url(path)).header("Accept-Encoding", "identity").head().build()).execute().use { r ->
                 if (r.code == 404) throw FileNotFoundException(path)
                 if (r.isSuccessful) return@lazy r.header("Content-Length")?.toLongOrNull() ?: -1
                 if (r.code != 405 && r.code != 501) throw RemoteUnreachable("HTTP ${r.code}")
@@ -133,6 +152,26 @@ class WebDavFs(private val target: DavTarget) : RemoteFs {
     override fun close() {}
 
     companion object {
+        /** Some hundred thousand files; anything longer is not the content of a folder. */
+        private const val MAX_LISTING = 64L * 1024 * 1024
+
+        /**
+         * The path of a listed file from the place's own folder ("" for that folder itself). [href] is a
+         * path or a whole address, [basePath] the place's folder as in the address the user gave.
+         * Both are compared decoded: a server may write the same address another way (`@` or `%40`,
+         * `%C3` or `%c3`). In a path, unlike in a form, `+` is a plus sign.
+         */
+        fun relativePath(href: String, basePath: String): String {
+            val path = if (href.contains("://")) href.substringAfter("://").substringAfter('/', "") else href
+            val full = WebUrl.percentDecode(path, plus = false).trim('/')
+            val base = WebUrl.percentDecode(basePath, plus = false).trim('/')
+            return when {
+                base.isEmpty() -> full
+                full == base -> ""
+                else -> full.removePrefix("$base/")
+            }
+        }
+
         /** InputStream.skip may skip less than asked: goes on until [n] bytes are passed, or fails at the end. */
         fun skipFully(stream: java.io.InputStream, n: Long) {
             var left = n

@@ -20,16 +20,21 @@ sealed interface MusicLink {
     companion object {
         private val YT_HOSTS = Regex("""^(?:www\.|m\.|music\.)?youtube(?:-nocookie)?\.com$""", RegexOption.IGNORE_CASE)
         private val VIDEO = Regex("""^[\w-]{11}$""")
+        private val PLAYLIST = Regex("""^[\w-]{10,}$""")
+        private val CHANNEL = Regex("""^UC[\w-]{22}$""")
+        private val SCHEME = Regex("^[a-z]+://", RegexOption.IGNORE_CASE)
         private val SPOTIFY_ID = Regex("""^[A-Za-z0-9]{22}$""")
         private val SPOTIFY_URI = Regex("""^spotify:(track|album|playlist|artist):([A-Za-z0-9]{22})$""")
         private val URL_IN_TEXT = Regex("""(?:https?://)?(?:[\w-]+\.)*(?:youtube(?:-nocookie)?\.com|youtu\.be|spotify\.com)/\S+|spotify:\w+:[A-Za-z0-9]{22}""", RegexOption.IGNORE_CASE)
 
+        fun isVideoId(s: String) = VIDEO.matches(s)
+
         /** The link this text is (a URL or a spotify: URI), or null when it is not one. */
         fun parse(input: String): MusicLink? {
-            val text = input.trim { it.isWhitespace() || it == '﻿' }
-            if (text.isEmpty() || text.any { it.isWhitespace() || it == '﻿' }) return null
+            val text = input.trim { it.isWhitespace() || it == '\uFEFF' }
+            if (text.isEmpty() || text.any { it.isWhitespace() || it == '\uFEFF' }) return null
             SPOTIFY_URI.matchEntire(text)?.let { m -> return Spotify(spotifyKind(m.groupValues[1])!!, m.groupValues[2]) }
-            val url = WebUrl.parse(if (Regex("^[a-z]+://", RegexOption.IGNORE_CASE).containsMatchIn(text)) text else "https://$text") ?: return null
+            val url = WebUrl.parse(if (SCHEME.containsMatchIn(text)) text else "https://$text") ?: return null
             val host = url.host
             val parts = url.segments
 
@@ -52,13 +57,13 @@ sealed interface MusicLink {
             val v = vs.firstOrNull()?.takeIf { VIDEO.matches(it) }
             val list = lists.firstOrNull()
             // A "radio" list (RD…) is generated around the video: the video is what was shared.
-            if (list != null && !list.startsWith("RD") && Regex("""^[\w-]{10,}$""").matches(list)) return YtPlaylist(list, v)
+            if (list != null && !list.startsWith("RD") && PLAYLIST.matches(list)) return YtPlaylist(list, v)
             if (v != null) return YtVideo(v)
             val head = parts.getOrNull(0)
             val second = parts.getOrNull(1)
             if (head in setOf("shorts", "embed", "live", "v") && second != null && VIDEO.matches(second)) return YtVideo(second)
             if (head == "browse" && second != null && second.startsWith("MPREb_")) return YtAlbum(second)
-            if (head == "channel" && second != null && Regex("""^UC[\w-]{22}$""").matches(second)) return YtArtist(second)
+            if (head == "channel" && second != null && CHANNEL.matches(second)) return YtArtist(second)
             return null
         }
 

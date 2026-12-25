@@ -74,6 +74,7 @@
     <string name="menu_share">Partager</string>
     <string name="err_skipped">« %1$s » ignoré : %2$s</string>
     <string name="err_reason_missing">fichier introuvable</string>
+    <string name="err_reason_unavailable">vidéo retirée ou bloquée par YouTube</string>
     <string name="err_reason_network">réseau injoignable</string>
     <string name="err_reason_format">format non pris en charge par Android</string>
     <string name="err_reason_other">lecture impossible</string>
@@ -133,6 +134,8 @@
     <string name="yt_empty_text">Recherchez un titre, un album ou un artiste, ou collez un lien YouTube ou Spotify (morceau, album, playlist). Le son est lu directement par Chud Music : aucune publicité, aucun compte Google, rien n’est téléchargé.</string>
     <string name="yt_no_result">Aucun résultat.</string>
     <string name="yt_error">YouTube Music ne répond pas : %1$s</string>
+    <string name="yt_err_unreadable">La réponse de YouTube Music n’a pas pu être lue. Réessayez un peu plus tard.</string>
+    <string name="yt_more_failed">La suite n’a pas pu être chargée.</string>
     <string name="yt_error_generic">Impossible de lire ce lien YouTube.</string>
     <string name="yt_artist_not_found">« %1$s » est introuvable sur YouTube Music.</string>
     <string name="yt_top_songs">Titres populaires</string>
@@ -226,7 +229,7 @@
     <string name="net_http_short">mot de passe envoyé en clair (sans HTTPS)</string>
     <string name="net_http_warning">Sans HTTPS, le mot de passe circule en clair sur le réseau. À réserver à votre réseau local.</string>
     <string name="net_test">Tester</string>
-    <string name="net_test_ok">Connexion réussie : %1$d dossiers, %2$d fichiers audio ici.</string>
+    <string name="net_test_ok">Connexion réussie. Ici : dossiers %1$d, fichiers audio %2$d.</string>
     <string name="net_auth_failed">Identifiant ou mot de passe refusé.</string>
     <string name="net_browse">Choisir le dossier de musique</string>
     <string name="net_use_folder">Utiliser ce dossier</string>
@@ -621,6 +624,7 @@
     <string name="net_err_auth">Le serveur refuse l’identifiant ou le mot de passe. Touchez pour les corriger.</string>
     <string name="net_err_unreachable">Le serveur ne répond pas. Vérifiez qu’il est allumé et que le téléphone est sur le même réseau ; l’analyse reprendra toute seule. Ses morceaux sont conservés.</string>
     <string name="net_err_folder">Le dossier choisi n’existe plus sur le serveur. Touchez pour en choisir un autre. Ses morceaux sont conservés.</string>
+    <string name="net_err_empty">Il n’y a plus aucune musique dans ce partage : un disque du serveur n’est peut-être pas monté. Ses morceaux sont conservés. Si vous l’avez vidé, touchez pour le retirer.</string>
     <string name="net_err_other">Analyse impossible : %1$s. Touchez pour vérifier les réglages. Ses morceaux sont conservés.</string>
     <string name="net_test_unreachable">Le serveur ne répond pas (%1$s). Vérifiez l’adresse, qu’il est allumé, et que le téléphone est sur le même Wi-Fi (ou VPN).</string>
     <string name="net_test_no_network">Le téléphone n’a pas de réseau : activez le Wi-Fi ou les données mobiles.</string>

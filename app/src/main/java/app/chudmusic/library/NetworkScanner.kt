@@ -1,7 +1,6 @@
 package app.chudmusic.library
 
 import app.chudmusic.data.ChudDatabase
-import app.chudmusic.data.KnownFile
 import app.chudmusic.data.NetworkSourceEntity
 import app.chudmusic.data.TrackEntity
 import app.chudmusic.model.Source
@@ -32,7 +31,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * - each request is a network round trip: folders listed 6 at a time, tags read 4 at a time;
  * - an unreachable place changes nothing (a NAS asleep or the phone away from home never empties the library);
  * - a file that disappeared leaves the library but stays in its playlists, flagged unavailable;
- *   a file moved or renamed inside the source (same size, same duration) is followed by its playlists.
+ *   a file moved or renamed inside the source (same size, same duration) is followed by its playlists,
+ *   its history and its dates ([Moved]).
  */
 class NetworkScanner(private val db: ChudDatabase, private val sources: NetworkSources, private val covers: CoverStore) {
     companion object {
@@ -44,14 +44,71 @@ class NetworkScanner(private val db: ChudDatabase, private val sources: NetworkS
         const val ERROR_AUTH = "auth"
         const val ERROR_FOLDER = "folder"
         const val ERROR_UNREACHABLE = "unreachable"
+        const val ERROR_EMPTY = "empty"
 
         private val RETRY_MS = longArrayOf(2_000, 5_000, 15_000, 30_000)
+        private val PICTURES = setOf("jpg", "jpeg", "png")
+
+        /** Every audio file, and the pictures of each folder that holds some. */
+        internal class Walked(val files: List<RemoteEntry>, val images: Map<String, List<RemoteEntry>>)
+
+        /** A folder to list, and what each folder above it holds. */
+        private class Step(val dir: String, val above: List<Set<RemoteEntry>>)
+
+        /**
+         * Lists every folder from [root], 6 at a time (each listing is one round trip). A link to a
+         * folder above would make a share endless (A/B/A/B/A…): a folder that holds exactly what one
+         * of those above it holds (names, sizes, dates) is that very folder, not entered again. A
+         * server that gives no dates only has names to go by, and Live/Live/Live is a real path: three
+         * times the same are needed then.
+         */
+        internal suspend fun walk(root: String, list: suspend (dir: String) -> List<RemoteEntry>): Walked = coroutineScope {
+            val files = ArrayList<RemoteEntry>()
+            val images = HashMap<String, List<RemoteEntry>>()
+            val sem = Semaphore(6)
+            var level = listOf(Step(root, emptyList()))
+            while (level.isNotEmpty()) {
+                val listed = level.map { step -> async { sem.withPermit { step to list(step.dir) } } }.awaitAll()
+                val next = ArrayList<Step>()
+                for ((step, entries) in listed) {
+                    val folders = entries.filter { it.isDir && !it.name.startsWith(".") && !it.name.startsWith("@") && it.name != "#recycle" }
+                    if (folders.isNotEmpty()) {
+                        val content = entries.mapTo(HashSet()) { it.copy(path = "") }
+                        if (step.above.count { it == content } >= (if (content.any { it.mtime > 0 }) 1 else 3)) continue
+                        val above = step.above + listOf(content)
+                        folders.mapTo(next) { Step(it.path, above) }
+                    }
+                    entries.filterTo(files) { !it.isDir && TagReader.isAudio(it.name) }
+                    val pictures = entries.filter { !it.isDir && it.name.substringAfterLast('.').lowercase() in PICTURES }
+                    if (pictures.isNotEmpty()) images[step.dir] = pictures
+                }
+                level = next
+            }
+            Walked(files, images)
+        }
     }
 
     data class Result(val tracks: Int, val read: Int, val error: String?)
 
     /** What the end of a scan needs to remember of a file it read. */
-    private class Fresh(val id: String, val path: String, val folder: String?, val size: Long?, val durationMs: Long?, val bare: Boolean)
+    private class Fresh(val id: String, val path: String, val folder: String?, val size: Long?, val durationMs: Long?, val cover: String?)
+
+    /** Nothing left where there was music. */
+    private class NothingLeft : java.io.IOException()
+
+    /** The cover of each folder, looked for by one file at a time: a picture of several megabytes is not read four times. */
+    private class FolderCovers {
+        private val found = HashMap<String, String?>()
+        private val looking = HashSet<String>()
+
+        @Synchronized operator fun get(dir: String?): String? = found[dir]
+
+        /** True when the caller is to look for the cover of [dir] ([done] says what it found, [giveUp] that it could not look). */
+        @Synchronized fun claim(dir: String): Boolean = dir !in found && looking.add(dir)
+
+        @Synchronized fun done(dir: String, cover: String?) { found[dir] = cover; looking -= dir }
+        @Synchronized fun giveUp(dir: String) { looking -= dir }
+    }
 
     suspend fun scan(source: NetworkSourceEntity, onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): Result = withContext(Dispatchers.IO) {
         try {
@@ -66,12 +123,15 @@ class NetworkScanner(private val db: ChudDatabase, private val sources: NetworkS
 
     private suspend fun read(source: NetworkSourceEntity, onProgress: (done: Int, total: Int) -> Unit): Result {
         val fs = sources.fsFor(source).second
-        val files = mutableListOf<RemoteEntry>()
-        val imagesByDir = HashMap<String, List<RemoteEntry>>()
         val closed = HashSet<String>()
-        walk(fs, source.rootPath.trim('/'), files, imagesByDir, closed)
+        val root = source.rootPath.trim('/')
+        val walked = walk(root) { dir -> listOrNothing(fs, dir, dir == root, closed) }
+        val files = walked.files
 
         val existing = db.tracks().knownByNetworkSource(source.id).associateBy { it.path }
+        // The folder is there but holds nothing any more: most often a disk its server has not mounted. The
+        // library is left as it is, like for a server that does not answer.
+        if (files.isEmpty() && closed.isEmpty() && existing.values.any { it.inLibrary && it.available }) throw NothingLeft()
         val excludedIds = db.sources().exclusions().toSet()
         val toRead = files.filter { f -> existing[f.path]?.let { it.sizeBytes != f.size || it.mtime != f.mtime || !it.available } ?: true }
         // Counted over every file, those already read included: a scan that goes on after a stop
@@ -79,14 +139,16 @@ class NetworkScanner(private val db: ChudDatabase, private val sources: NetworkS
         val done = AtomicInteger(files.size - toRead.size)
         val total = files.size
         onProgress(done.get(), total)
-        val coverByDir = HashMap<String, String?>()
+        val folderCovers = FolderCovers()
         val sem = Semaphore(4)
         val now = System.currentTimeMillis()
         val mtimes = HashMap<String, Long>(toRead.size * 2).apply { toRead.forEach { put(it.path, it.mtime) } }
+        // Kept under their file name, without their date: the next scan reads them again.
+        val unread = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         fun entity(t: Track): TrackEntity {
             val old = existing[t.path]
-            val withCover = if (t.coverUri == null) t.copy(coverUri = synchronized(coverByDir) { coverByDir[t.folder] }) else t
-            val e = TrackEntity.from(withCover, inLibrary = t.id !in excludedIds, mtime = mtimes[t.path], now = now)
+            val withCover = if (t.coverUri == null) t.copy(coverUri = folderCovers[t.folder]) else t
+            val e = TrackEntity.from(withCover, inLibrary = t.id !in excludedIds, mtime = if (t.path in unread) null else mtimes[t.path], now = now)
             return if (old != null) e.copy(addedAt = old.addedAt, lastPlayedAt = old.lastPlayedAt, playCount = old.playCount) else e
         }
 
@@ -102,10 +164,10 @@ class NetworkScanner(private val db: ChudDatabase, private val sources: NetworkS
                             sem.withPermit {
                                 ensureActive()
                                 var attempt = 0
-                                val t = resuming(fs) { readOne(source, fs, f, coverByDir, imagesByDir, again = attempt++ > 0) }
+                                val t = resuming(fs) { readOne(source, fs, f, folderCovers, walked.images, unread, again = attempt++ > 0) }
                                 batch.add(t)
                                 onProgress(done.incrementAndGet(), total)
-                                Fresh(t.id, f.path, t.folder, t.sizeBytes, t.durationMs, t.coverUri == null)
+                                Fresh(t.id, f.path, t.folder, t.sizeBytes, t.durationMs, t.coverUri)
                             }
                         }
                     }.awaitAll()
@@ -116,8 +178,8 @@ class NetworkScanner(private val db: ChudDatabase, private val sources: NetworkS
         }
 
         // A track read while its folder's cover was being extracted gets it now.
-        fresh.filter { it.bare && coverByDir[it.folder] != null }.groupBy { it.folder }.forEach { (dir, list) ->
-            list.map { it.id }.chunked(500).forEach { db.tracks().setCover(it, coverByDir[dir]) }
+        fresh.filter { f -> folderCovers[f.folder].let { it != null && it != f.cover } }.groupBy { it.folder }.forEach { (dir, list) ->
+            list.map { it.id }.chunked(500).forEach { db.tracks().setCover(it, folderCovers[dir]) }
         }
         // Unchanged files: make sure they are in the library (a source re-added after removal).
         files.mapNotNull { existing[it.path] }.filter { !it.inLibrary && it.id !in excludedIds && it.available }
@@ -126,11 +188,9 @@ class NetworkScanner(private val db: ChudDatabase, private val sources: NetworkS
         // Gone: out of the library, flagged unavailable; followed by its playlists if it moved.
         val present = files.mapTo(HashSet()) { it.path }
         // What lies in a folder that could not be opened is not known to be gone.
-        val gone = existing.values.filter { k -> k.path !in present && k.available && closed.none { k.path?.startsWith("$it/") == true } }
-        if (gone.isNotEmpty()) {
-            relinkMoved(gone, fresh.filter { it.path !in existing.keys })
-            gone.map { it.id }.chunked(500).forEach { db.tracks().leaveLibrary(it); db.tracks().setAvailable(it, false) }
-        }
+        val gone = existing.values.filter { k -> k.path !in present && closed.none { k.path?.startsWith("$it/") == true } }
+        db.tracks().follow(Moved.pairs(gone, fresh.filter { it.path !in existing.keys }.map { Moved.Seen(it.id, it.path, it.size, it.durationMs) }))
+        gone.filter { it.available }.map { it.id }.chunked(500).forEach { db.tracks().leaveLibrary(it); db.tracks().setAvailable(it, false) }
         db.tracks().purgeOrphans()
         db.sources().scanned(source.id, System.currentTimeMillis(), null, total)
         return Result(total, fresh.size, null)
@@ -160,6 +220,7 @@ class NetworkScanner(private val db: ChudDatabase, private val sources: NetworkS
         val msg = when (e) {
             is RemoteAuthFailed -> ERROR_AUTH
             is java.io.FileNotFoundException -> ERROR_FOLDER
+            is NothingLeft -> ERROR_EMPTY
             is java.io.IOException -> ERROR_UNREACHABLE
             else -> e.message ?: e.javaClass.simpleName
         }
@@ -177,27 +238,6 @@ class NetworkScanner(private val db: ChudDatabase, private val sources: NetworkS
         if (root) throw e
         synchronized(closed) { closed += dir }
         emptyList()
-    }
-
-    /** Lists every folder, 6 at a time (each listing is one round trip). */
-    private suspend fun walk(fs: RemoteFs, root: String, files: MutableList<RemoteEntry>, images: HashMap<String, List<RemoteEntry>>, closed: MutableSet<String>) = coroutineScope {
-        val sem = Semaphore(6)
-        var level = listOf(root)
-        while (level.isNotEmpty()) {
-            val listed = level.map { dir -> async { sem.withPermit { dir to listOrNothing(fs, dir, dir == root, closed) } } }.awaitAll()
-            val next = mutableListOf<String>()
-            for ((dir, entries) in listed) {
-                for (e in entries) {
-                    when {
-                        e.isDir -> if (!e.name.startsWith(".") && !e.name.startsWith("@") && e.name != "#recycle") next += e.path
-                        TagReader.isAudio(e.name) -> files += e
-                    }
-                }
-                val imgs = entries.filter { !it.isDir && it.name.substringAfterLast('.').lowercase() in setOf("jpg", "jpeg", "png") }
-                if (imgs.isNotEmpty()) images[dir] = imgs
-            }
-            level = next
-        }
     }
 
     /** Remembers that a read failed: MediaMetadataRetriever swallows it and only says "no tags". */
@@ -221,15 +261,28 @@ class NetworkScanner(private val db: ChudDatabase, private val sources: NetworkS
     /**
      * Throws when the connection is lost while the file is read: written then, the track would keep
      * no tags until its file changes. A file that cannot be read on a share that answers is kept
-     * under its file name.
+     * under its file name, and noted in [unread]: a network that comes and goes looks the same.
      */
-    private fun readOne(source: NetworkSourceEntity, fs: RemoteFs, f: RemoteEntry, coverByDir: HashMap<String, String?>, images: Map<String, List<RemoteEntry>>, again: Boolean): Track {
+    private fun readOne(source: NetworkSourceEntity, fs: RemoteFs, f: RemoteEntry, folderCovers: FolderCovers, images: Map<String, List<RemoteEntry>>, unread: MutableSet<String>, again: Boolean): Track {
         val dir = f.path.substringBeforeLast('/', "")
-        val needCover = synchronized(coverByDir) { !coverByDir.containsKey(dir) }
+        val looksForCover = folderCovers.claim(dir)
+        try {
+            return readOne(source, fs, f, dir, folderCovers, looksForCover, images, unread, again)
+        } catch (e: Exception) {
+            if (looksForCover) folderCovers.giveUp(dir)
+            throw e
+        }
+    }
+
+    private fun readOne(
+        source: NetworkSourceEntity, fs: RemoteFs, f: RemoteEntry, dir: String, folderCovers: FolderCovers, looksForCover: Boolean, images: Map<String, List<RemoteEntry>>, unread: MutableSet<String>, again: Boolean,
+    ): Track {
+        val coverKey = covers.keyFor("net", source.id.toString(), dir)
+        val known = if (looksForCover) covers.existing(coverKey) else null
         val tags = try {
             fs.open(f.path).use { raw ->
                 val file = Watched(raw)
-                val t = TagReader.read(CachedRemoteFile(file), withPicture = needCover)
+                val t = TagReader.read(CachedRemoteFile(file), withPicture = looksForCover && known == null)
                 file.failure?.let { throw it }
                 t
             }
@@ -239,18 +292,15 @@ class NetworkScanner(private val db: ChudDatabase, private val sources: NetworkS
                 // Does the share still answer, the second time? Then this file alone is the problem. The
                 // first time proves nothing: the connection may have come back between the two.
                 if (!again || runCatching { fs.list(dir) }.isFailure) throw (e as? java.io.IOException ?: RemoteUnreachable(e.message ?: e.javaClass.simpleName, e))
+                unread += f.path
                 null
             }
         }
         val (guessTitle, guessArtist) = TagReader.guessFromName(f.name)
         // One cover per folder; the tracks read while it was being extracted get it after the scan.
-        val cover = if (!needCover) synchronized(coverByDir) { coverByDir[dir] } else {
-            val key = covers.keyFor("net", source.id.toString(), dir)
-            val c = covers.existing(key)
-                ?: tags?.picture?.let { covers.saveBytes(key, it) }
-                ?: folderImage(fs, images[dir], key, again)
-            synchronized(coverByDir) { coverByDir[dir] = c }
-            c
+        val cover = if (!looksForCover) folderCovers[dir] else {
+            (known ?: tags?.picture?.let { covers.saveBytes(coverKey, it) } ?: folderImage(fs, images[dir], coverKey, again))
+                .also { folderCovers.done(dir, it) }
         }
         return Track(
             id = "net:${source.id}:${f.path}",
@@ -291,17 +341,5 @@ class NetworkScanner(private val db: ChudDatabase, private val sources: NetworkS
                 covers.saveBytes(key, bytes)
             }
         }.getOrElse { if (!again && it is java.io.IOException && it !is RemoteAuthFailed && it !is java.io.FileNotFoundException) throw it else null }
-    }
-
-    /** A playlist entry follows its file when it was moved or renamed (same size and duration). */
-    private suspend fun relinkMoved(gone: List<KnownFile>, added: List<Fresh>) {
-        if (added.isEmpty()) return
-        val bySize = added.groupBy { it.size }
-        for (old in gone) {
-            val match = bySize[old.sizeBytes]?.singleOrNull { n ->
-                old.durationMs == null || n.durationMs == null || kotlin.math.abs(old.durationMs - n.durationMs) < 1500
-            } ?: continue
-            if (db.playlists().usage(old.id) > 0) db.playlists().relink(old.id, match.id)
-        }
     }
 }

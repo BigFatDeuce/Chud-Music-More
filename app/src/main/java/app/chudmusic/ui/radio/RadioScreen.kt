@@ -36,7 +36,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +48,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.chudmusic.R
 import app.chudmusic.data.fold
 import app.chudmusic.model.Track
@@ -75,12 +75,13 @@ fun RadioScreen() {
     val ui = LocalUi.current
     val c = Chud.colors
     val focus = LocalFocusManager.current
-    val savedCountry by ui.g.settings.radioCountry.collectAsState(initial = null)
+    val savedCountry by ui.g.settings.radioCountry.collectAsStateWithLifecycle(initialValue = null)
     val country = savedCountry ?: Locale.getDefault().country.takeIf { it.length == 2 } ?: "FR"
     // null = not read from the database yet (an empty list would look like "no favourite").
-    val storedFavorites by remember { ui.g.radio.favorites.map<List<app.chudmusic.model.Track>, List<app.chudmusic.model.Track>?> { it } }.collectAsState(initial = null)
+    val storedFavorites by remember { ui.g.radio.favorites.map<List<app.chudmusic.model.Track>, List<app.chudmusic.model.Track>?> { it } }.collectAsStateWithLifecycle(initialValue = null)
     val favorites = storedFavorites.orEmpty()
-    val recent by ui.g.radio.recent.collectAsState(initial = emptyList())
+    val favoriteIds = remember(favorites) { favorites.mapTo(HashSet()) { it.id } }
+    val recent by ui.g.radio.recent.collectAsStateWithLifecycle(initialValue = emptyList())
     // The first tab is Favourites when there are some: decided once, when the favourites are known.
     var tabChoice by rememberSaveable { mutableStateOf<RadioTab?>(null) }
     LaunchedEffect(storedFavorites == null) {
@@ -116,7 +117,7 @@ fun RadioScreen() {
         if (submitted != null) {
             val q = submitted!!
             val loader = rememberLoader("radio:search:$q") { ui.g.radio.search(q) }
-            Stations(loader.state, loader::reload)
+            Stations(loader.state, favoriteIds, loader::reload)
             return@Column
         }
         val tab = tabChoice ?: return@Column
@@ -127,16 +128,16 @@ fun RadioScreen() {
             RadioTab.FAVORITES -> if (favorites.isEmpty() && recent.isEmpty()) {
                 EmptyState(Icons.Rounded.StarBorder, stringResource(R.string.radio_no_fav), stringResource(R.string.radio_no_fav_text))
             } else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-                items(favorites, key = { "f" + it.id }) { StationRow(it, null, favorites) }
-                val others = recent.filter { r -> favorites.none { it.id == r.id } }
+                items(favorites, key = { "f" + it.id }) { StationRow(it, null, favorites, fav = true) }
+                val others = recent.filter { it.id !in favoriteIds }
                 if (others.isNotEmpty()) {
                     item { SectionTitle(stringResource(R.string.radio_recent)) }
-                    items(others, key = { "r" + it.id }) { StationRow(it, null, others) }
+                    items(others, key = { "r" + it.id }) { StationRow(it, null, others, fav = false) }
                 }
             }
             RadioTab.POPULAR -> {
                 val loader = rememberLoader("radio:top:$country") { ui.g.radio.top(country) }
-                Stations(loader.state, loader::reload)
+                Stations(loader.state, favoriteIds, loader::reload)
             }
             RadioTab.GENRES -> {
                 val t = tag
@@ -159,7 +160,7 @@ fun RadioScreen() {
                         Pill(t.replaceFirstChar { it.titlecase() } + "  ✕", true, onClick = { tag = null })
                     }
                     val loader = rememberLoader("radio:tag:$t:$country") { ui.g.radio.byTag(t, country).ifEmpty { ui.g.radio.byTag(t, null) } }
-                    Stations(loader.state, loader::reload)
+                    Stations(loader.state, favoriteIds, loader::reload)
                 }
             }
         }
@@ -172,8 +173,12 @@ fun RadioScreen() {
 }
 
 @Composable
-private fun Stations(state: Load<List<RadioBrowser.Station>>, retry: () -> Unit) {
+private fun Stations(state: Load<List<RadioBrowser.Station>>, favorites: Set<String>, retry: () -> Unit) {
     var filter by rememberSaveable { mutableStateOf("") }
+    val all = (state as? Load.Ok)?.value.orEmpty()
+    val shown = remember(all, filter) { fold(filter.trim()).let { f -> all.filter { f.isEmpty() || fold(it.name + " " + (it.tags ?: "")).contains(f) } } }
+    // The list shown becomes the queue: "next" on the lock screen or a headset goes to the next station.
+    val queue = remember(shown) { shown.map { RadioBrowser.toTrack(it) } }
     when (state) {
         Load.Loading -> Loading()
         is Load.Err -> ErrorBox(stringResource(R.string.radio_error, state.message), retry)
@@ -185,24 +190,16 @@ private fun Stations(state: Load<List<RadioBrowser.Station>>, retry: () -> Unit)
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
-            val f = fold(filter.trim())
-            val shown = state.value.filter { f.isEmpty() || fold(it.name + " " + (it.tags ?: "")).contains(f) }
-            // The list shown becomes the queue: "next" on the lock screen or a headset goes to the next station.
-            val queue = shown.map { RadioBrowser.toTrack(it) }
-            items(shown.size, key = { shown[it].uuid }) { i -> StationRow(queue[i], shown[i], queue) }
+            items(shown.size, key = { shown[it].uuid }) { i -> StationRow(queue[i], shown[i], queue, fav = queue[i].id in favorites) }
         }
     }
 }
 
 @Composable
-private fun StationRow(t: Track, station: RadioBrowser.Station?, list: List<Track>) {
+private fun StationRow(t: Track, station: RadioBrowser.Station?, list: List<Track>, fav: Boolean) {
     val ui = LocalUi.current
     val c = Chud.colors
-    val playing by ui.g.player.state.collectAsState()
-    // null = not read from the database yet (an empty list would look like "no favourite").
-    val storedFavorites by remember { ui.g.radio.favorites.map<List<app.chudmusic.model.Track>, List<app.chudmusic.model.Track>?> { it } }.collectAsState(initial = null)
-    val favorites = storedFavorites.orEmpty()
-    val fav = favorites.any { it.id == t.id }
+    val playing by ui.g.player.state.collectAsStateWithLifecycle()
     val isCurrent = playing.track?.id == t.id
     Row(
         Modifier.fillMaxWidth().clickable { if (isCurrent) ui.g.player.toggle() else ui.playRadio(t, station, list) }.padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),

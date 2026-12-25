@@ -85,11 +85,12 @@ class Scanner(
     private val db: ChudDatabase,
     private val settings: Settings,
     private val sources: NetworkSources,
-    covers: CoverStore,
+    private val covers: CoverStore,
     private val scope: CoroutineScope,
 ) {
     val local = LocalScanner(context, db, covers)
     private val network = NetworkScanner(db, sources, covers)
+    private var restoreChecked = false
     private val mutex = Mutex()
     private val queueLock = Mutex()
     private val _state = MutableStateFlow<ScanState>(ScanState.Idle())
@@ -99,7 +100,18 @@ class Scanner(
 
     fun hasAudioPermission(): Boolean = app.chudmusic.ui.Permissions.hasAudio(context)
 
+    /**
+     * On a new phone, the database comes back with Android's backup, without the covers: what it says of
+     * them, and of the numbers of the old phone's files, is forgotten before anything is read.
+     */
+    private suspend fun afterRestore() {
+        if (restoreChecked) return
+        if (covers.isEmpty() && db.tracks().ownCovers() > 0) db.tracks().onAnotherPhone()
+        restoreChecked = true
+    }
+
     suspend fun scanLocal(): Unit = mutex.withLock {
+        afterRestore()
         if (!hasAudioPermission()) return@withLock
         _state.value = ScanState.Running()
         try {
@@ -110,6 +122,7 @@ class Scanner(
     }
 
     suspend fun scanNetwork(onlyId: Long? = null, force: Boolean = false): Unit = mutex.withLock {
+        afterRestore()
         val metered = settings.netWifiOnly.first() && !onUnmetered()
         val unfinished = settings.scanUnfinished()
         val paused = settings.scanPaused.first()

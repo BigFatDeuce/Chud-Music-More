@@ -21,7 +21,7 @@ object NewPipeDownloader : Downloader() {
         }
         Http.client.newCall(builder.build()).execute().use { r ->
             if (r.code == 429) throw ReCaptchaException("reCaptcha Challenge requested", request.url())
-            return Response(r.code, r.message, r.headers.toMultimap(), r.body.string(), r.request.url.toString())
+            return Response(r.code, r.message, r.headers.toMultimap(), with(Http) { r.body.text() }, r.request.url.toString())
         }
     }
 }

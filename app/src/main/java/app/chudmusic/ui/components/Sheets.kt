@@ -48,7 +48,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +63,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.chudmusic.R
 import app.chudmusic.model.Source
 import app.chudmusic.model.Track
@@ -96,7 +96,7 @@ fun TrackMenuSheet(track: Track, ctx: MenuContext, onDismiss: () -> Unit) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val c = Chud.colors
     fun act(block: () -> Unit) = { onDismiss(); block() }
-    val inLibrary by remember(track.id) { ui.g.db.tracks().inLibraryFlow(track.id) }.collectAsState(initial = 0)
+    val inLibrary by remember(track.id) { ui.g.db.tracks().inLibraryFlow(track.id) }.collectAsStateWithLifecycle(initialValue = 0)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = c.bg2) {
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 8.dp)) {
             Row(Modifier.padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -194,7 +194,7 @@ fun PlaylistMenuSheet(p: PlaylistRef, onDismiss: () -> Unit) {
 fun AddToPlaylistSheet(tracks: List<Track>, onDismiss: () -> Unit) {
     val ui = LocalUi.current
     val c = Chud.colors
-    val playlists by ui.g.db.playlists().summaries().collectAsState(initial = emptyList())
+    val playlists by remember { ui.g.db.playlists().summaries() }.collectAsStateWithLifecycle(initialValue = emptyList())
     var creating by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.bg2) {
         Text(

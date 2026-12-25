@@ -16,7 +16,6 @@ import app.chudmusic.radio.RadioBrowser
 import app.chudmusic.stats.Stats
 import app.chudmusic.update.Updater
 import app.chudmusic.youtube.InnerTube
-import app.chudmusic.youtube.YouTubeStreams
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -82,7 +81,6 @@ class ChudApp : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         app.chudmusic.ui.covers.CoverProvider.init(this)
         graph = AppGraph(this)
-        YouTubeStreams.init(Locale.getDefault().language.ifBlank { "fr" }, Locale.getDefault().country.ifBlank { "FR" })
         graph.network.start()
         graph.scope.launch(Dispatchers.IO) { graph.smart.seed(this@ChudApp) }
         graph.scope.launch { graph.settings.crossfade.collect { graph.crossfade.settings = it } }

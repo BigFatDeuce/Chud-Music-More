@@ -1,6 +1,5 @@
 package app.chudmusic.library
 
-import androidx.room.InvalidationTracker
 import app.chudmusic.data.AlbumArtistRow
 import app.chudmusic.data.AlbumRow
 import app.chudmusic.data.ArtistRow
@@ -9,11 +8,16 @@ import app.chudmusic.data.fold
 import app.chudmusic.model.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.transform
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** An album as lists show it; its tracks are asked to [Library.albumTracks] when they are needed. */
 data class Album(
@@ -56,20 +60,39 @@ class Library(private val db: ChudDatabase, scope: CoroutineScope) {
         val artistByName: Map<String, Artist> by lazy { artists.associateBy { it.name } }
     }
 
-    private var version = 0
+    /** How many times the tracks changed, and the count at which [state] was read. */
+    private val changes = MutableStateFlow(0)
+    private var readAt = -1
+    private val reading = Mutex()
+    private val _state = MutableStateFlow(Snapshot())
 
-    // A scan writes batch after batch: one refresh covers all the writes of the last moment.
-    val state: StateFlow<Snapshot> = db.invalidationTracker.createFlow("tracks").conflate()
-        .transform {
-            emit(read())
-            delay(REFRESH_MS)
+    /**
+     * Kept up to date while a screen collects it. The rest of the time a change is only noted: each
+     * track played writes its date, and a large library would be grouped again for nobody.
+     */
+    val state: StateFlow<Snapshot> = _state
+
+    init {
+        scope.launch { db.invalidationTracker.createFlow("tracks").collect { changes.update { it + 1 } } }
+        scope.launch {
+            _state.subscriptionCount.map { it > 0 }.distinctUntilChanged().collectLatest { shown ->
+                // A scan writes batch after batch: one refresh covers all the writes of the last moment.
+                if (shown) changes.collect { now(); delay(REFRESH_MS) }
+            }
         }
-        .stateIn(scope, SharingStarted.Eagerly, Snapshot())
+    }
 
-    private suspend fun read(): Snapshot {
-        val dao = db.tracks()
-        val albums = albumsOf(dao.albumRows(), dao.albumArtistRows())
-        return Snapshot(true, ++version, dao.libraryCountNow(), albums, artistsOf(dao.artistRows(), albums))
+    /** The library as it is now, for whoever looks at it once. */
+    suspend fun now(): Snapshot = reading.withLock {
+        // 0: the database does not tell of its changes yet, one could be missed.
+        val n = changes.first { it > 0 }
+        if (n != readAt) {
+            val dao = db.tracks()
+            val albums = albumsOf(dao.albumRows(), dao.albumArtistRows())
+            _state.value = Snapshot(true, _state.value.version + 1, dao.libraryCountNow(), albums, artistsOf(dao.artistRows(), albums))
+            readAt = n
+        }
+        _state.value
     }
 
     suspend fun albumTracks(key: String): List<Track> = db.tracks().byAlbum(key).map { it.toTrack() }.sortedWith(albumOrder)
@@ -127,8 +150,18 @@ class Library(private val db: ChudDatabase, scope: CoroutineScope) {
          * The [n] items of smallest [randomRank] for [seed]: the same draw as long as the seed
          * stays, whatever is added or removed meanwhile.
          */
-        fun <T> randomPick(items: List<T>, seed: Int, n: Int, id: (T) -> String): List<T> =
-            items.map { it to randomRank(seed, id(it)) }.sortedBy { it.second }.take(n).map { it.first }
+        fun <T> randomPick(items: List<T>, seed: Int, n: Int, id: (T) -> String): List<T> {
+            if (n <= 0) return emptyList()
+            // Only the best [n] are held, the worst of them first: a library is not sorted for 18 tracks.
+            val best = java.util.PriorityQueue<Pair<T, Long>>(n + 1, compareByDescending { it.second })
+            for (item in items) {
+                val rank = randomRank(seed, id(item))
+                if (best.size == n && rank >= best.peek()!!.second) continue
+                best += item to rank
+                if (best.size > n) best.poll()
+            }
+            return best.sortedBy { it.second }.map { it.first }
+        }
 
         /**
          * Album identity = album artist (or artist) + title + folder: two "Reanimation" albums in two

@@ -2,12 +2,14 @@ package app.chudmusic
 
 import app.chudmusic.net.Http
 import app.chudmusic.youtube.InnerTube
+import app.chudmusic.youtube.YouTubeException
 import app.chudmusic.youtube.YouTubeStreams
 import app.chudmusic.youtube.YtItem
 import app.chudmusic.youtube.YtSearchType
 import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -71,17 +73,25 @@ class YouTubeOnlineTest {
     @Test fun audioStream() {
         online()
         val id = yt.search("Linkin Park Numb", YtSearchType.SONG).items.filterIsInstance<YtItem.Song>().first().track.videoId!!
-        val t0 = System.currentTimeMillis()
-        val s = YouTubeStreams.resolve(id)
-        println("stream: ${s.mime} ${s.bitrate} bps, ${s.durationMs} ms, resolved in ${System.currentTimeMillis() - t0} ms")
-        for (range in listOf("bytes=0-65535", "bytes=2000000-2065535")) {
-            val req = Request.Builder().url(s.url).header("Range", range).header("User-Agent", Http.BROWSER_UA).build()
-            Http.client.newCall(req).execute().use { r ->
-                val bytes = r.body.bytes()
-                println("range $range -> ${r.code} ${bytes.size} bytes")
-                assertTrue(r.code == 206 || r.code == 200)
-                assertTrue(bytes.size > 10_000)
-            }
+        // Songs whose second minute YouTube refuses to some visitors (as in ChudDataSource, each refusal asks again).
+        for (song in listOf(id, "9bZkp7q19f0", "kXYiU_JCYtU")) {
+            val t0 = System.currentTimeMillis()
+            var refusals = 0
+            while (code(YouTubeStreams.resolve(song).url, "bytes=0-") == 403 && ++refusals < 6) YouTubeStreams.refused(song)
+            println("stream $song: resolved in ${System.currentTimeMillis() - t0} ms, $refusals refusals")
+            assertEquals(206, code(YouTubeStreams.resolve(song).url, "bytes=2000000-2065535"))
+        }
+    }
+
+    private fun code(url: String, range: String): Int =
+        Http.client.newCall(Request.Builder().url(url).header("Range", range).header("User-Agent", YouTubeStreams.userAgent).build()).execute().use { it.code }
+
+    /** The library's own way, kept for what the short one does not know. */
+    @Test fun closedVideosAreRecognised() {
+        online()
+        for (id in listOf("aaaaaaaaaaa", "yZIXLfi8CZQ", "HtVdAasjOgU")) {
+            val e = assertThrows(YouTubeException::class.java) { YouTubeStreams.resolve(id) }
+            assertTrue("$id: ${e.message}", YouTubeStreams.isGone(e))
         }
     }
 }

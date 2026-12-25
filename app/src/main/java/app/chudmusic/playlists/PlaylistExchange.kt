@@ -3,6 +3,7 @@ package app.chudmusic.playlists
 import app.chudmusic.model.Source
 import app.chudmusic.model.Track
 import app.chudmusic.youtube.InnerTube
+import app.chudmusic.youtube.MusicLink
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.security.MessageDigest
@@ -165,10 +166,11 @@ object PlaylistExchange {
             var found = 0; var missing = 0
             val tracks = p.tracks.mapNotNull { e ->
                 when (e.source) {
-                    "youtube" -> e.videoId?.let { Track.youtube(it, e.title, e.artist, e.album, e.durationSec?.let { s -> (s * 1000).toLong() }, e.coverUrl) }?.also { found++ }
+                    "youtube" -> e.videoId?.takeIf(MusicLink::isVideoId)?.let { Track.youtube(it, e.title, e.artist, e.album, ms(e.durationSec), e.coverUrl?.takeIf { u -> u.startsWith("https://") }) }
+                        .also { if (it != null) found++ else missing++ }
                     "local" -> e.path?.let { path ->
-                        index.resolve(path, e.title, e.artist, e.album, e.durationSec?.let { (it * 1000).toLong() })?.also { found++ }
-                            ?: missingTrack(path, e.title, e.artist, e.album, e.durationSec).also { missing++ }
+                        index.resolve(path, e.title, e.artist, e.album, ms(e.durationSec))?.also { found++ }
+                            ?: missingTrack(path, e.title, e.artist, e.album, ms(e.durationSec)).also { missing++ }
                     }
                     else -> null
                 }
@@ -189,8 +191,7 @@ object PlaylistExchange {
             if (line.isEmpty()) continue
             if (line.startsWith("#EXTINF:", ignoreCase = true)) {
                 val body = line.substring(8)
-                val secs = body.substringBefore(',').trim().toDoubleOrNull()?.takeIf { it >= 0 }
-                info = secs?.let { (it * 1000).toLong() } to body.substringAfter(',', "").trim()
+                info = ms(body.substringBefore(',').trim().toDoubleOrNull()) to body.substringAfter(',', "").trim()
                 continue
             }
             if (line.startsWith("#")) continue
@@ -198,14 +199,14 @@ object PlaylistExchange {
             info = null
             val (title, artist) = splitLabel(label, line)
             // Read like a pasted link (as the PC does), not a pattern found anywhere in the line.
-            val yt = app.chudmusic.youtube.MusicLink.m3uVideoId(line)
+            val yt = MusicLink.m3uVideoId(line)
             if (yt != null) {
                 tracks += Track.youtube(yt, title, artist, durationMs = dur)
                 found++
                 continue
             }
             val t = index.resolve(line, title, artist, null, dur)
-            if (t != null) { tracks += t; found++ } else { tracks += missingTrack(line, title, artist, null, dur?.div(1000.0)); missing++ }
+            if (t != null) { tracks += t; found++ } else { tracks += missingTrack(line, title, artist, null, dur); missing++ }
         }
         return Imported(name, tracks, found, missing)
     }
@@ -216,14 +217,17 @@ object PlaylistExchange {
         return if (parts.size == 2) parts[1].trim() to parts[0].trim() else label to null
     }
 
-    private fun missingTrack(path: String, title: String, artist: String?, album: String?, durationSec: Double?) = Track(
+    /** A duration written in a file, when it can be one of a track (less than a week). */
+    private fun ms(seconds: Double?): Long? = seconds?.takeIf { it >= 0 && it < 7 * 24 * 3600 }?.let { (it * 1000).toLong() }
+
+    private fun missingTrack(path: String, title: String, artist: String?, album: String?, durationMs: Long?) = Track(
         id = "missing:" + sha1(path),
         source = Source.LOCAL,
         uri = "missing:",
         title = title,
         artist = artist,
         album = album,
-        durationMs = durationSec?.let { (it * 1000).toLong() },
+        durationMs = durationMs,
         available = false,
         path = path,
     )
@@ -232,6 +236,8 @@ object PlaylistExchange {
 
     /** Splits a path from either system into lowercase components. */
     fun components(path: String): List<String> = path.replace('\\', '/').split('/').filter { it.isNotEmpty() }.map { it.lowercase() }
+
+    private val UNC = Regex("""^[\\/]{2}([^\\/]+)[\\/]+([^\\/]+)[\\/]+(.+)$""")
 
     private class Index(private val r: Resolver) {
         private val byPath = r.library.filter { it.path != null }.groupBy { it.path!!.replace('\\', '/').lowercase() }
@@ -250,7 +256,7 @@ object PlaylistExchange {
 
         fun resolve(path: String, title: String, artist: String?, album: String?, durationMs: Long?): Track? {
             byPath[path.replace('\\', '/').lowercase()]?.firstOrNull()?.let { return it }
-            Regex("""^[\\/]{2}([^\\/]+)[\\/]+([^\\/]+)[\\/]+(.+)$""").find(path)?.let { m ->
+            UNC.find(path)?.let { m ->
                 val hint = Track(id = "", source = Source.NETWORK, uri = "", title = title, artist = artist, album = album, durationMs = durationMs)
                 r.fromUnc(m.groupValues[1], m.groupValues[2], m.groupValues[3].replace('\\', '/'), hint)?.let { return it }
             }
@@ -262,7 +268,8 @@ object PlaylistExchange {
 
         /** Same title (normalised), an artist in common, durations within 5 s when both are known. */
         private fun byMeta(title: String, artist: String?, album: String?, durationMs: Long?): Track? {
-            val candidates = byTitle[InnerTube.norm(title)] ?: return null
+            // A title of signs only ("???") names nothing that can be recognised.
+            val candidates = byTitle[InnerTube.norm(title).ifEmpty { return null }] ?: return null
             val who = artist?.let { InnerTube.artistsOf(it) } ?: emptySet()
             return candidates
                 .filter { t -> who.isEmpty() || InnerTube.artistsOf(listOfNotNull(t.artist, t.albumArtist).joinToString(", ")).any { it in who } }

@@ -9,12 +9,12 @@ The source code is in this repository (GPL-3.0-or-later). The code of a given ve
 ## Requirements
 
 - **JDK 21** (Temurin or another).
-- The **Android SDK** with platform 37 and build-tools 36 (Android Studio installs them, or
+- The **Android SDK** with platform 37.2 (`platforms;android-37.2`) and build-tools 36 (Android Studio installs them, or
   `sdkmanager`). Tell Gradle where it is with `ANDROID_HOME`, or in `local.properties`:
   `sdk.dir=/path/to/Android/Sdk`.
-- Gradle itself is not needed: the `gradlew` script downloads the right version (9.9.1).
+- Gradle itself is not needed: the `gradlew` script downloads the right version (9.9.4).
 
-Versions in use: Kotlin 2.4, Android Gradle Plugin 9.5, Compose Material 3, Media3 1.11, NewPipe
+Versions in use: Kotlin 2.5, Android Gradle Plugin 9.5, Compose Material 3, Media3 1.11, NewPipe
 Extractor 0.27, smbj 0.15. `minSdk` 26 (Android 8.0), `targetSdk` 36.
 
 ## Build

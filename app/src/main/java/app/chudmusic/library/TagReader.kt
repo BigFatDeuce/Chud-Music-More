@@ -68,16 +68,20 @@ object TagReader {
      */
     fun guessFromName(fileName: String): Pair<String, String?> {
         val base = fileName.substringBeforeLast('.').replace('_', ' ').trim()
-        val noNum = base.replace(Regex("""^\d{1,3}\s*[-.)]\s*"""), "")
-        val parts = noNum.split(Regex("""\s+-\s+"""), limit = 2)
-        return if (parts.size == 2 && !parts[0].matches(Regex("""\d+"""))) parts[1].trim() to parts[0].trim() else noNum to null
+        val noNum = base.replace(LEADING_NUMBER, "")
+        val parts = noNum.split(DASH, limit = 2)
+        return if (parts.size == 2 && !parts[0].all { it in '0'..'9' }) parts[1].trim() to parts[0].trim() else noNum to null
     }
+
+    private val LEADING_NUMBER = Regex("""^\d{1,3}\s*[-.)]\s*""")
+    private val DASH = Regex("""\s+-\s+""")
+    private val DISC_FOLDER = Regex("""^(cd|dis[ck]|disque|disco|disk)\s*\d+$""", RegexOption.IGNORE_CASE)
 
     /** "CD1", "Disc 2", "Disque 3"… count as their parent folder: a multi-disc album stays one album. */
     fun albumFolder(folder: String?): String? {
         if (folder == null) return null
         val f = folder.trimEnd('/', '\\')
         val last = f.substringAfterLast('/').substringAfterLast('\\')
-        return if (Regex("""^(cd|dis[ck]|disque|disco|disk)\s*\d+$""", RegexOption.IGNORE_CASE).matches(last.trim())) f.dropLast(last.length).trimEnd('/', '\\') else f
+        return if (DISC_FOLDER.matches(last.trim())) f.dropLast(last.length).trimEnd('/', '\\') else f
     }
 }
